@@ -34,8 +34,10 @@ import (
 	"github.com/bluenviron/gortsplib/v5/pkg/format"
 	"github.com/bluenviron/gortsplib/v5/pkg/format/rtpav1"
 	"github.com/bluenviron/gortsplib/v5/pkg/format/rtph264"
+	"github.com/bluenviron/gortsplib/v5/pkg/format/rtph265"
 	"github.com/bluenviron/mediacommon/v2/pkg/codecs/av1"
 	"github.com/bluenviron/mediacommon/v2/pkg/codecs/h264"
+	"github.com/bluenviron/mediacommon/v2/pkg/codecs/h265"
 	"github.com/bluenviron/mediacommon/v2/pkg/codecs/opus"
 	"github.com/pion/rtcp"
 	"github.com/pion/rtp"
@@ -82,7 +84,7 @@ func abrDurToTicks(d time.Duration, clockRate int64) int64 {
 	return int64(d/time.Second)*clockRate + int64(d%time.Second)*clockRate/int64(time.Second)
 }
 
-// offerCodecs returns the video codecs ("av1", "h264") present in the offer, in offer order.
+// offerCodecs returns the video codecs ("av1", "h265", "h264") present in the offer, in offer order.
 func offerCodecs(offer []byte) []string {
 	var desc sdp.SessionDescription
 	if err := desc.Unmarshal(offer); err != nil {
@@ -108,6 +110,8 @@ func offerCodecs(offer []byte) []string {
 				c = "av1"
 			case "H264":
 				c = "h264"
+			case "H265":
+				c = "h265"
 			default:
 				continue
 			}
@@ -120,7 +124,7 @@ func offerCodecs(offer []byte) []string {
 }
 
 // abrPickCodec chooses the codec of the session.
-// Order: ?codec= query, then server preference (AV1 before H264), limited to what
+// Order: ?codec= query, then server preference (H265, AV1, H264), limited to what
 // both the offer and the configured variants support.
 func abrPickCodec(offer []byte, query string, variants []conf.ABRVariant) (string, error) {
 	inOffer := offerCodecs(offer)
@@ -132,7 +136,9 @@ func abrPickCodec(offer []byte, query string, variants []conf.ABRVariant) (strin
 		}
 	}
 
-	prefs := []string{"av1", "h264"}
+	// Browsers only offer H265 where they can decode it (hardware), so an
+	// offer with H265 can take it.
+	prefs := []string{"h265", "av1", "h264"}
 	if q, err := url.ParseQuery(query); err == nil && q.Get("codec") != "" {
 		prefs = []string{strings.ToLower(q.Get("codec"))}
 	}
@@ -207,6 +213,7 @@ type abrSession struct {
 	videoTrack *webrtc.OutboundTrack
 	audioTrack *webrtc.OutboundTrack
 	h264Enc    *rtph264.Encoder
+	h265Enc    *rtph265.Encoder
 	av1Enc     *rtpav1.Encoder
 
 	chFatal chan error
@@ -275,6 +282,12 @@ func (a *abrSession) findFormats(desc *description.Session) (*description.Media,
 	switch a.codec {
 	case "av1":
 		var f *format.AV1
+		vMedia = desc.FindFormat(&f)
+		if f != nil {
+			vFormat = f
+		}
+	case "h265":
+		var f *format.H265
 		vMedia = desc.FindFormat(&f)
 		if f != nil {
 			vFormat = f
@@ -445,6 +458,8 @@ func (a *abrSession) onVideo(idx int, u *unit.Unit) {
 	switch pl := u.Payload.(type) {
 	case unit.PayloadAV1:
 		randomAccess = av1.IsRandomAccess2(pl)
+	case unit.PayloadH265:
+		randomAccess = h265.IsRandomAccess(pl)
 	case unit.PayloadH264:
 		randomAccess = h264.IsRandomAccess(pl)
 	}
@@ -497,6 +512,8 @@ func (a *abrSession) onVideo(idx int, u *unit.Unit) {
 	switch pl := u.Payload.(type) {
 	case unit.PayloadAV1:
 		packets, err = a.av1Enc.Encode(pl)
+	case unit.PayloadH265:
+		packets, err = a.h265Enc.Encode(pl)
 	case unit.PayloadH264:
 		packets, err = a.h264Enc.Encode(pl)
 	}
@@ -822,6 +839,17 @@ func (s *session) runReadABR(
 		}
 		a.av1Enc = &rtpav1.Encoder{PayloadType: 105, PayloadMaxSize: abrPayloadMaxSize}
 		err = a.av1Enc.Init()
+
+	case "h265":
+		a.videoTrack = &webrtc.OutboundTrack{
+			Caps: pwebrtc.RTPCodecCapability{
+				MimeType:    pwebrtc.MimeTypeH265,
+				ClockRate:   90000,
+				SDPFmtpLine: "level-id=93;profile-id=1;tier-flag=0;tx-mode=SRST",
+			},
+		}
+		a.h265Enc = &rtph265.Encoder{PayloadType: 96, PayloadMaxSize: abrPayloadMaxSize}
+		err = a.h265Enc.Init()
 
 	case "h264":
 		a.videoTrack = &webrtc.OutboundTrack{

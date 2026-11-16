@@ -4,7 +4,7 @@ package webrtc
 //
 // A normal path is served as is. An ABR path is served from one of its
 // variants (no layer switching): H264 by default, highest bitrate first;
-// ?codec=av1 selects the AV1 ladder (Enhanced FLV), ?start=low|<variant name>|<variant path>
+// ?codec=av1|h265 selects that ladder (Enhanced FLV), ?start=low|<variant name>|<variant path>
 // selects the layer.
 //
 // Muxing reuses the RTMP muxer: RTMP message bodies of audio, video and
@@ -241,8 +241,11 @@ func (s *httpServer) onFLV(ctx *gin.Context, pathName string) {
 			s.writeErrorNoLog(ctx, http.StatusNotAcceptable, err)
 			return
 		}
-		if codec == "av1" {
+		switch codec {
+		case "av1":
 			fourCcList = amf0.StrictArray{"av01"}
+		case "h265":
+			fourCcList = amf0.StrictArray{"hvc1"}
 		}
 		accessReq.Name = variant
 		accessReq.SkipAuth = true // authenticated on the ABR path

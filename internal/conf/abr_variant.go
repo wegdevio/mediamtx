@@ -39,9 +39,9 @@ func (v *ABRVariant) UnmarshalJSON(b []byte) error {
 	}
 
 	switch v.Codec {
-	case "av1", "h264":
+	case "av1", "h265", "h264":
 	default:
-		return fmt.Errorf("unsupported ABR variant codec '%s' (supported: av1, h264)", v.Codec)
+		return fmt.Errorf("unsupported ABR variant codec '%s' (supported: av1, h265, h264)", v.Codec)
 	}
 
 	if v.Bitrate <= 0 {
@@ -62,7 +62,7 @@ func ResolveABRVariantPath(p string, matches []string) string {
 
 // PickABRVariant picks a single variant of an ABR path, for protocols that
 // serve one fixed layer (HTTP-FLV, MoQ). It returns the variant path and codec.
-// H264 by default, highest bitrate first; ?codec=av1 selects the AV1 ladder,
+// H264 by default, highest bitrate first; ?codec=av1|h265 selects that ladder,
 // ?start=low|<variant name>|<variant path> selects the layer.
 func PickABRVariant(pathConf *Path, pathName string, query string) (string, string, error) {
 	q, _ := url.ParseQuery(query)

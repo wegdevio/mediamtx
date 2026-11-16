@@ -2,6 +2,7 @@ package webrtc
 
 import (
 	"regexp"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -43,6 +44,23 @@ func TestABRPickCodec(t *testing.T) {
 	noAV1 := "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\na=rtpmap:96 VP8/90000\r\n"
 	_, err = abrPickCodec([]byte(noAV1), "", both)
 	require.Error(t, err)
+
+	withH265 := abrTestOffer[:strings.Index(abrTestOffer, "m=audio")] + "a=rtpmap:49 H265/90000\r\n" +
+		abrTestOffer[strings.Index(abrTestOffer, "m=audio"):]
+	require.Equal(t, []string{"h264", "av1", "h265"}, offerCodecs([]byte(withH265)))
+	all := append(both, conf.ABRVariant{Path: "c", Codec: "h265", Bitrate: 1})
+
+	c, err = abrPickCodec([]byte(withH265), "", all)
+	require.NoError(t, err)
+	require.Equal(t, "h265", c) // server preference
+
+	c, err = abrPickCodec([]byte(abrTestOffer), "", all)
+	require.NoError(t, err)
+	require.Equal(t, "av1", c) // H265 not offered
+
+	c, err = abrPickCodec([]byte(withH265), "", both)
+	require.NoError(t, err)
+	require.Equal(t, "av1", c) // no H265 variants
 }
 
 func TestABRResolvePath(t *testing.T) {
