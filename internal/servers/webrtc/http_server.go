@@ -346,7 +346,7 @@ func (s *httpServer) onABRRequest(ctx *gin.Context, secret uuid.UUID) {
 	var body []byte
 	if ctx.Request.Method == http.MethodPatch {
 		var err error
-		body, err = io.ReadAll(&customLimitReader{ctx.Request.Body, maxInboundSDPSize})
+		body, err = io.ReadAll(&limitedreader.Reader{R: ctx.Request.Body, N: maxInboundSDPSize})
 		if err != nil {
 			return
 		}

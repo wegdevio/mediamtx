@@ -1314,10 +1314,10 @@ func TestSourceDomains(t *testing.T) {
 		"      \"*\": pull-default.example.com\n"))
 	defer os.Remove(tmpf)
 
-	conf, _, err := Load(tmpf, nil, nil)
+	cfg, _, err := conf.Load(tmpf, nil, nil)
 	require.NoError(t, err)
 
-	pconf := conf.Paths["~^pull/([^/]+)/([^/]+)$"]
+	pconf := cfg.Paths["~^pull/([^/]+)/([^/]+)$"]
 	require.Equal(t, map[string]string{
 		"hbn": "pull-a.example.com",
 		"*":   "pull-default.example.com",
@@ -1329,6 +1329,6 @@ func TestSourceDomains(t *testing.T) {
 		"    sourceOnDemand: yes\n"))
 	defer os.Remove(tmpf2)
 
-	_, _, err = Load(tmpf2, nil, nil)
+	_, _, err = conf.Load(tmpf2, nil, nil)
 	require.EqualError(t, err, "'source' contains $DOMAIN but 'sourceDomains' is empty")
 }
