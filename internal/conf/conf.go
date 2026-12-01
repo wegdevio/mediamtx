@@ -148,11 +148,11 @@ func anyPathHasDeprecatedCredentials(pathDefaults Path, paths map[string]*Option
 	for _, pa := range paths {
 		if pa != nil {
 			rva := reflect.ValueOf(pa.Values).Elem()
-			if rva.FieldByName("PublishUser").Interface().(*Credential) != nil ||
-				rva.FieldByName("PublishPass").Interface().(*Credential) != nil ||
+			if rva.FieldByName("PublishUser").Interface().(*HashableCredential) != nil ||
+				rva.FieldByName("PublishPass").Interface().(*HashableCredential) != nil ||
 				rva.FieldByName("PublishIPs").Interface().(*IPNetworks) != nil ||
-				rva.FieldByName("ReadUser").Interface().(*Credential) != nil ||
-				rva.FieldByName("ReadPass").Interface().(*Credential) != nil ||
+				rva.FieldByName("ReadUser").Interface().(*HashableCredential) != nil ||
+				rva.FieldByName("ReadPass").Interface().(*HashableCredential) != nil ||
 				rva.FieldByName("ReadIPs").Interface().(*IPNetworks) != nil {
 				return true
 			}
@@ -292,7 +292,7 @@ type Conf struct {
 	APIServerKey      string     `json:"apiServerKey"`
 	APIServerCert     string     `json:"apiServerCert"`
 	APIAllowOrigin    *string    `json:"apiAllowOrigin,omitempty" deprecated:"true"`
-	APIAllowOrigins   []string   `json:"apiAllowOrigins"`
+	APIAllowOrigins   *[]string  `json:"apiAllowOrigins,omitempty" deprecated:"true"`
 	APITrustedProxies IPNetworks `json:"apiTrustedProxies"`
 
 	// Metrics
@@ -302,7 +302,7 @@ type Conf struct {
 	MetricsServerKey      string     `json:"metricsServerKey"`
 	MetricsServerCert     string     `json:"metricsServerCert"`
 	MetricsAllowOrigin    *string    `json:"metricsAllowOrigin,omitempty" deprecated:"true"`
-	MetricsAllowOrigins   []string   `json:"metricsAllowOrigins"`
+	MetricsAllowOrigins   *[]string  `json:"metricsAllowOrigins,omitempty" deprecated:"true"`
 	MetricsTrustedProxies IPNetworks `json:"metricsTrustedProxies"`
 
 	// PPROF
@@ -312,7 +312,7 @@ type Conf struct {
 	PPROFServerKey      string     `json:"pprofServerKey"`
 	PPROFServerCert     string     `json:"pprofServerCert"`
 	PPROFAllowOrigin    *string    `json:"pprofAllowOrigin,omitempty" deprecated:"true"`
-	PPROFAllowOrigins   []string   `json:"pprofAllowOrigins"`
+	PPROFAllowOrigins   *[]string  `json:"pprofAllowOrigins,omitempty" deprecated:"true"`
 	PPROFTrustedProxies IPNetworks `json:"pprofTrustedProxies"`
 
 	// Playback
@@ -343,8 +343,8 @@ type Conf struct {
 	SRTCPAddress          string           `json:"srtcpAddress"`
 	MulticastSRTPPort     int              `json:"multicastSRTPPort"`
 	MulticastSRTCPPort    int              `json:"multicastSRTCPPort"`
-	ServerKey             *string          `json:"serverKey,omitempty"`
-	ServerCert            *string          `json:"serverCert,omitempty"`
+	ServerKey             *string          `json:"serverKey,omitempty" deprecated:"true"`
+	ServerCert            *string          `json:"serverCert,omitempty" deprecated:"true"`
 	RTSPServerKey         string           `json:"rtspServerKey"`
 	RTSPServerCert        string           `json:"rtspServerCert"`
 	AuthMethods           *RTSPAuthMethods `json:"authMethods,omitempty" deprecated:"true"`
@@ -463,19 +463,16 @@ func (conf *Conf) setDefaults() {
 	conf.APIAddress = ":9997"
 	conf.APIServerKey = "server.key"
 	conf.APIServerCert = "server.crt"
-	conf.APIAllowOrigins = []string{}
 
 	// Metrics
 	conf.MetricsAddress = ":9998"
 	conf.MetricsServerKey = "server.key"
 	conf.MetricsServerCert = "server.crt"
-	conf.MetricsAllowOrigins = []string{}
 
 	// PPROF
 	conf.PPROFAddress = ":9999"
 	conf.PPROFServerKey = "server.key"
 	conf.PPROFServerCert = "server.crt"
-	conf.PPROFAllowOrigins = []string{}
 
 	// Playback server
 	conf.PlaybackAddress = ":9996"
@@ -718,9 +715,13 @@ func (conf *Conf) validate(l logger.Writer) error {
 
 	// Control API (deprecated params)
 
+	if conf.APIAllowOrigins != nil && len(*conf.APIAllowOrigins) != 0 {
+		l.Log(logger.Warn, "parameter 'apiAllowOrigins' is deprecated and will be removed in a future release")
+	}
+
 	if conf.APIAllowOrigin != nil {
-		l.Log(logger.Warn, "parameter 'apiAllowOrigin' is deprecated and has been replaced with 'apiAllowOrigins'")
-		conf.APIAllowOrigins = []string{*conf.APIAllowOrigin}
+		l.Log(logger.Warn, "parameter 'apiAllowOrigin' is deprecated and will be removed in a future release")
+		conf.APIAllowOrigins = &[]string{*conf.APIAllowOrigin}
 	}
 
 	// Control API
@@ -733,9 +734,13 @@ func (conf *Conf) validate(l logger.Writer) error {
 
 	// Metrics (deprecated params)
 
+	if conf.MetricsAllowOrigins != nil && len(*conf.MetricsAllowOrigins) != 0 {
+		l.Log(logger.Warn, "parameter 'metricsAllowOrigins' is deprecated and will be removed in a future release")
+	}
+
 	if conf.MetricsAllowOrigin != nil {
-		l.Log(logger.Warn, "parameter 'metricsAllowOrigin' is deprecated and has been replaced with 'metricsAllowOrigins'")
-		conf.MetricsAllowOrigins = []string{*conf.MetricsAllowOrigin}
+		l.Log(logger.Warn, "parameter 'metricsAllowOrigin' is deprecated and will be removed in a future release")
+		conf.MetricsAllowOrigins = &[]string{*conf.MetricsAllowOrigin}
 	}
 
 	// Metrics
@@ -748,9 +753,13 @@ func (conf *Conf) validate(l logger.Writer) error {
 
 	// PPROF (deprecated params)
 
+	if conf.PPROFAllowOrigins != nil && len(*conf.PPROFAllowOrigins) != 0 {
+		l.Log(logger.Warn, "parameter 'pprofAllowOrigins' is deprecated and will be removed in a future release")
+	}
+
 	if conf.PPROFAllowOrigin != nil {
-		l.Log(logger.Warn, "parameter 'pprofAllowOrigin' is deprecated and has been replaced with 'pprofAllowOrigins'")
-		conf.PPROFAllowOrigins = []string{*conf.PPROFAllowOrigin}
+		l.Log(logger.Warn, "parameter 'pprofAllowOrigin' is deprecated and will be removed in a future release")
+		conf.PPROFAllowOrigins = &[]string{*conf.PPROFAllowOrigin}
 	}
 
 	// PPROF
@@ -857,17 +866,16 @@ func (conf *Conf) validate(l logger.Writer) error {
 		}
 	}
 
-	if err := checkNotRedacted("hlsCDNSecret", conf.HLSCDNSecret); err != nil {
-		return err
+	if err := checkNotRedacted(conf.HLSCDNSecret); err != nil {
+		return fmt.Errorf("'hlsCDNSecret' %w", err)
 	}
 
-	for field, value := range map[string]string{
-		"authHTTPAddress": conf.AuthHTTPAddress,
-		"authJWTJWKS":     conf.AuthJWTJWKS,
-	} {
-		if err := checkURLNotRedacted(field, value); err != nil {
-			return err
-		}
+	if err := checkURLNotRedacted(conf.AuthHTTPAddress); err != nil {
+		return fmt.Errorf("'authHTTPAddress' %w", err)
+	}
+
+	if err := checkURLNotRedacted(conf.AuthJWTJWKS); err != nil {
+		return fmt.Errorf("'authJWTJWKS' %w", err)
 	}
 
 	if conf.HLSCDNSecret != "" {
@@ -938,14 +946,12 @@ func (conf *Conf) validate(l logger.Writer) error {
 	// WebRTC
 
 	for _, server := range conf.WebRTCICEServers2Computed {
-		err := checkNotRedacted("webrtcICEServers2 username", server.Username)
-		if err != nil {
-			return err
+		if err := checkNotRedacted(server.Username); err != nil {
+			return fmt.Errorf("'webrtcICEServers2 username' %w", err)
 		}
 
-		err = checkNotRedacted("webrtcICEServers2 password", server.Password)
-		if err != nil {
-			return err
+		if err := checkNotRedacted(server.Password); err != nil {
+			return fmt.Errorf("'webrtcICEServers2 password' %w", err)
 		}
 	}
 
@@ -1032,6 +1038,11 @@ func (conf *Conf) validate(l logger.Writer) error {
 
 	// paths
 
+	conf.PathDefaults.logDeprecations(l)
+	if err := conf.PathDefaults.validateDefaults(conf); err != nil {
+		return fmt.Errorf("pathDefaults: %w", err)
+	}
+
 	hasAllOthers := false
 	for name := range conf.OptionalPaths {
 		if name == "all" || name == "all_others" || name == "~^.*$" {
@@ -1053,7 +1064,7 @@ func (conf *Conf) validate(l logger.Writer) error {
 			conf.OptionalPaths[name] = optional
 		}
 
-		pconf := newPath(&conf.PathDefaults, optional)
+		pconf := newPath(&conf.PathDefaults, optional, l)
 		conf.Paths[name] = pconf
 	}
 
@@ -1068,9 +1079,8 @@ func (conf *Conf) validate(l logger.Writer) error {
 	// (moved after Path.validate since it can change AuthInternalUsersComputed)
 
 	for _, u := range conf.AuthInternalUsersComputed {
-		err := checkNotRedacted("pass", string(u.Pass))
-		if err != nil {
-			return err
+		if err := checkNotRedacted(string(u.Pass)); err != nil {
+			return fmt.Errorf("'pass' %w", err)
 		}
 	}
 
@@ -1214,31 +1224,6 @@ func (conf *Conf) Global() *Global {
 
 // PatchGlobal patches the global configuration.
 func (conf *Conf) PatchGlobal(optional *OptionalGlobal) error {
-	// when the value of a password is "<redacted>", which is the output of /config/global/get, keep the old password.
-	usersField := reflect.ValueOf(optional.Values).Elem().FieldByName("AuthInternalUsers")
-	if !usersField.IsNil() {
-		users := usersField.Elem().Interface().([]AuthInternalUser)
-		passwords := make(map[Credential][]Credential)
-		for _, user := range conf.AuthInternalUsers {
-			passwords[user.User] = append(passwords[user.User], user.Pass)
-		}
-
-		for i := range users {
-			oldPasswords := passwords[users[i].User]
-			if users[i].Pass == Credential(redactedCredential) {
-				if len(oldPasswords) == 0 {
-					return fmt.Errorf("cannot keep redacted password for user %q: user not found", users[i].User)
-				}
-				users[i].Pass = oldPasswords[0]
-			}
-			if len(oldPasswords) != 0 {
-				passwords[users[i].User] = oldPasswords[1:]
-			}
-		}
-	}
-
-	restoreRedactedGlobalValues(optional.Values, conf)
-
 	copyStructFields(conf, optional.Values)
 
 	return conf.validate(nil)
@@ -1246,8 +1231,6 @@ func (conf *Conf) PatchGlobal(optional *OptionalGlobal) error {
 
 // PatchPathDefaults patches path default settings.
 func (conf *Conf) PatchPathDefaults(optional *OptionalPath) error {
-	restoreRedactedPathValues(optional.Values, &conf.PathDefaults)
-
 	copyStructFields(&conf.PathDefaults, optional.Values)
 
 	return conf.validate(nil)
@@ -1275,7 +1258,7 @@ func (conf *Conf) PatchInternalUser(index int, optUser *OptionalAuthInternalUser
 	if optUser.User != nil {
 		current.User = *optUser.User
 	}
-	if optUser.Pass != nil && *optUser.Pass != redactedCredential {
+	if optUser.Pass != nil {
 		current.Pass = *optUser.Pass
 	}
 	if optUser.IPs != nil {
@@ -1294,10 +1277,6 @@ func (conf *Conf) PatchInternalUser(index int, optUser *OptionalAuthInternalUser
 func (conf *Conf) ReplaceInternalUser(index int, user *AuthInternalUser) error {
 	if conf.HasDeprecatedCredentials {
 		return ErrAuthInternalUserDeprecatedCredentials
-	}
-
-	if user.Pass == redactedCredential {
-		user.Pass = conf.AuthInternalUsers[index].Pass
 	}
 
 	conf.AuthInternalUsers[index] = *user
@@ -1338,10 +1317,6 @@ func (conf *Conf) PatchPath(name string, optional2 *OptionalPath) error {
 		return ErrPathNotFound
 	}
 
-	if old, found := conf.Paths[name]; found {
-		restoreRedactedPathValues(optional2.Values, old)
-	}
-
 	copyStructFields(optional.Values, optional2.Values)
 
 	return conf.validate(nil)
@@ -1351,10 +1326,6 @@ func (conf *Conf) PatchPath(name string, optional2 *OptionalPath) error {
 func (conf *Conf) ReplacePath(name string, optional2 *OptionalPath) error {
 	if conf.OptionalPaths == nil {
 		conf.OptionalPaths = make(map[string]*OptionalPath)
-	}
-
-	if old, found := conf.Paths[name]; found {
-		restoreRedactedPathValues(optional2.Values, old)
 	}
 
 	conf.OptionalPaths[name] = optional2
