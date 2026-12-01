@@ -5,7 +5,7 @@ package webrtc
 // A normal path is served as is. An ABR path is served from one of its
 // variants (no layer switching): H264 by default, highest bitrate first;
 // ?codec=av1|h265 selects that ladder (Enhanced FLV), ?start=low|<variant name>|<variant path>
-// selects the layer.
+// selects the layer. Opus audio is sent as Enhanced FLV too.
 //
 // Muxing reuses the RTMP muxer: RTMP message bodies of audio, video and
 // script data are FLV tag bodies.
@@ -18,12 +18,15 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/bluenviron/gortmplib/pkg/amf0"
 	"github.com/bluenviron/gortmplib/pkg/bytecounter"
 	"github.com/bluenviron/gortmplib/pkg/message"
 	"github.com/bluenviron/gortmplib/pkg/rawmessage"
+	"github.com/bluenviron/gortsplib/v5/pkg/description"
+	"github.com/bluenviron/gortsplib/v5/pkg/format"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 
@@ -48,6 +51,10 @@ type flvConn struct {
 	sent     uint64
 	tsOffset time.Duration
 	tsSet    bool
+
+	// tags written before the tracks are known wait here for the header
+	started bool
+	held    []byte
 }
 
 func (c *flvConn) initialize() error {
@@ -70,11 +77,43 @@ func (c *flvConn) initialize() error {
 		return err
 	}
 
-	// header: version 1, audio + video, header size 9, PreviousTagSize0
-	return c.writeRaw([]byte{'F', 'L', 'V', 1, 0x05, 0, 0, 0, 9, 0, 0, 0, 0})
+	return nil
+}
+
+// start writes the FLV header and what was written before it.
+// The header must only announce tracks that are sent: a player waits for
+// the first frame of each announced track before it shows anything.
+func (c *flvConn) start(audio bool, video bool) error {
+	var flags byte
+	if audio {
+		flags |= 0x04
+	}
+	if video {
+		flags |= 0x01
+	}
+
+	c.started = true
+
+	// header: version 1, tracks, header size 9, PreviousTagSize0
+	err := c.writeRaw([]byte{'F', 'L', 'V', 1, flags, 0, 0, 0, 9, 0, 0, 0, 0})
+	if err != nil {
+		return err
+	}
+
+	held := c.held
+	c.held = nil
+	if len(held) == 0 {
+		return nil
+	}
+	return c.writeRaw(held)
 }
 
 func (c *flvConn) writeRaw(b []byte) error {
+	if !c.started {
+		c.held = append(c.held, b...)
+		return nil
+	}
+
 	n, err := c.w.Write(b)
 	c.sent += uint64(n)
 	return err
@@ -274,6 +313,14 @@ func (s *httpServer) onFLV(ctx *gin.Context, pathName string) {
 		return
 	}
 
+	// Opus has no place in legacy FLV: send it as Enhanced FLV, unless the
+	// stream also has AAC, which every player reads
+	var opusFormat *format.Opus
+	var aacFormat *format.MPEG4Audio
+	if res.Stream.OrigDesc.FindFormat(&opusFormat) != nil && res.Stream.OrigDesc.FindFormat(&aacFormat) == nil {
+		fourCcList = append(fourCcList, "Opus")
+	}
+
 	r := &stream.Reader{Parent: fr}
 
 	_, err = rtmp.FromStream(
@@ -286,6 +333,27 @@ func (s *httpServer) onFLV(ctx *gin.Context, pathName string) {
 		fourCcList)
 	if err != nil {
 		fr.Log(logger.Warn, "%v", err)
+		return
+	}
+
+	// some tracks cannot be carried and are skipped
+	var hasAudio, hasVideo bool
+	sent := r.Formats()
+	for _, media := range res.Stream.OrigDesc.Medias {
+		for _, forma := range media.Formats {
+			if !slices.Contains(sent, forma) {
+				continue
+			}
+			switch media.Type {
+			case description.MediaTypeAudio:
+				hasAudio = true
+			case description.MediaTypeVideo:
+				hasVideo = true
+			}
+		}
+	}
+	err = c.start(hasAudio, hasVideo)
+	if err != nil {
 		return
 	}
 

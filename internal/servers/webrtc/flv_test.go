@@ -67,8 +67,12 @@ func TestFLVConn(t *testing.T) {
 		DTS:             5000_000_000,
 	}))
 
+	// nothing goes out before the tracks are known
+	require.Zero(t, w.Body.Len())
+	require.NoError(t, c.start(true, false))
+
 	b := w.Body.Bytes()
-	require.Equal(t, []byte{'F', 'L', 'V', 1, 0x05, 0, 0, 0, 9, 0, 0, 0, 0}, b[:13])
+	require.Equal(t, []byte{'F', 'L', 'V', 1, 0x04, 0, 0, 0, 9, 0, 0, 0, 0}, b[:13])
 	b = b[13:]
 
 	// script tag without @setDataFrame
