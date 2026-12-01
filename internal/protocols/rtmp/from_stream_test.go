@@ -274,7 +274,8 @@ func TestFromStream(t *testing.T) {
 					IDHeader: &opus.IDHeader{
 						Version:             0x1,
 						ChannelCount:        2,
-						PreSkip:             3840,
+						PreSkip:             0x000f,     // 3840, little-endian on the wire
+						InputSampleRate:     0x80bb0000, // 48000, little-endian on the wire
 						ChannelMappingTable: []uint8{},
 					},
 				}},
@@ -586,7 +587,8 @@ func TestFromStream(t *testing.T) {
 					IDHeader: &opus.IDHeader{
 						Version:             0x1,
 						ChannelCount:        2,
-						PreSkip:             3840,
+						PreSkip:             0x000f,     // 3840, little-endian on the wire
+						InputSampleRate:     0x80bb0000, // 48000, little-endian on the wire
 						ChannelMappingTable: []uint8{},
 					},
 				}},

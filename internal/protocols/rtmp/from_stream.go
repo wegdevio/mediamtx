@@ -4,6 +4,7 @@ package rtmp
 import (
 	"encoding/hex"
 	"errors"
+	"math/bits"
 	"net"
 	"slices"
 	"strings"
@@ -210,7 +211,13 @@ func FromStream(
 							IDHeader: &opus.IDHeader{
 								Version:      0x1,
 								ChannelCount: uint8(origFormat.ChannelCount),
-								PreSkip:      3840,
+								// The Opus header is little-endian (RFC 7845), mediacommon writes
+								// these two fields big-endian: swap them here, so that other
+								// software reads a pre-skip of 3840 and a rate of 48000.
+								// Players take the sample rate of the track from here (mpegts.js);
+								// a wrong one makes MSE reject the audio.
+								PreSkip:         bits.ReverseBytes16(3840),
+								InputSampleRate: bits.ReverseBytes32(48000),
 							},
 						},
 					}
