@@ -10,10 +10,22 @@ package webrtc
 //
 // One video track and one audio track are negotiated per session. Switching
 // keeps the same SSRC and rewrites sequence numbers and timestamps so the
-// browser sees one continuous stream. The switch happens at the first
-// keyframe of the target variant; until then the previous variant keeps
-// playing, so there is no black screen even though the RTSP / RTMP / SRT
-// source cannot be asked for a keyframe.
+// browser sees one continuous stream. The switch happens at a keyframe of
+// the target variant; until then the previous variant keeps playing, so
+// there is no black screen even though the RTSP / RTMP / SRT source cannot
+// be asked for a keyframe.
+//
+// Variants reach the edge with different delays and unrelated timestamps, so
+// switching at whatever keyframe arrives first would skip or repeat picture.
+// When the variants carry the same audio (same encoded frames, as a
+// transcoder ladder does), the audio gives the timestamp difference between
+// two variants (abrAligner). The target is then buffered from its keyframe
+// and the switch is made when the active variant has played up to that
+// keyframe: nothing is skipped and nothing is shown twice. A target that
+// trails the active variant cannot be entered that way; when the keyframes
+// of the two variants line up, the active variant is held at its next
+// keyframe until the target delivers the same one (a short pause instead of
+// repeated picture). See pendVideo and emitVideo.
 
 import (
 	"context"
@@ -22,6 +34,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"net"
 	"net/url"
 	"os"
@@ -65,6 +78,18 @@ const (
 	abrUpStableMax      = 120 * time.Second
 	abrFailedUpWindow   = 10 * time.Second
 	abrAudioPTSTolerant = 500 * time.Millisecond
+
+	// content alignment of a switch
+	abrAlignWait    = 600 * time.Millisecond // for the timestamp difference, once the target delivers
+	abrAlignSettle  = 500 * time.Millisecond // a pull starts with a burst of old frames
+	abrAlignSlack   = 300 * time.Millisecond // sources deliver in batches
+	abrHoldMax      = time.Second            // pause while a trailing target reaches the switch point
+	abrAlignTimeout = 6 * time.Second        // then switch without alignment
+	abrPendMax      = 6 * time.Second        // target frames kept while waiting
+	abrDrainRate    = 2                      // buffered items sent per item received after a switch
+	abrDrainMax     = 1500                   // items
+	abrAlignHistory = 600                    // audio frames remembered per variant (~12 s)
+	abrAlignVotes   = 5
 )
 
 // abrDebug enables test-only PATCH fields (simCapKbps).
@@ -152,6 +177,171 @@ func abrPickCodec(offer []byte, query string, variants []conf.ABRVariant) (strin
 	return "", fmt.Errorf("no common codec: offer has %v, path has %v, wanted %v", inOffer, configured, prefs)
 }
 
+// abrPayloadHash hashes the encoded audio of a unit.
+func abrPayloadHash(p unit.Payload) (uint64, bool) {
+	var parts [][]byte
+	switch pl := p.(type) {
+	case unit.PayloadMPEG4Audio:
+		parts = pl
+	case unit.PayloadOpus:
+		parts = pl
+	case unit.PayloadAC3:
+		parts = pl
+	case unit.PayloadMPEG1Audio:
+		parts = pl
+	case unit.PayloadMPEG4AudioLATM:
+		parts = [][]byte{pl}
+	case unit.PayloadG711:
+		parts = [][]byte{pl}
+	case unit.PayloadLPCM:
+		parts = [][]byte{pl}
+	case unit.PayloadFLAC:
+		parts = [][]byte{pl}
+	default:
+		return 0, false
+	}
+
+	h := fnv.New64a()
+	n := 0
+	for _, part := range parts {
+		h.Write(part) //nolint:errcheck
+		n += len(part)
+	}
+	if n == 0 {
+		return 0, false
+	}
+	return h.Sum64(), true
+}
+
+// abrAlignMap is the recent audio of one variant: hash of a frame -> its PTS.
+type abrAlignMap struct {
+	entries map[uint64]time.Duration
+	// hashes seen more than once (silence): they cannot place a frame in time
+	dup  map[uint64]struct{}
+	ring []uint64
+}
+
+func (m *abrAlignMap) add(h uint64, pts time.Duration) {
+	if _, ok := m.dup[h]; ok {
+		return
+	}
+	if _, ok := m.entries[h]; ok {
+		delete(m.entries, h)
+		if len(m.dup) >= abrAlignHistory {
+			clear(m.dup)
+		}
+		m.dup[h] = struct{}{}
+		return
+	}
+	if len(m.ring) >= abrAlignHistory {
+		delete(m.entries, m.ring[0])
+		m.ring = m.ring[1:]
+	}
+	m.entries[h] = pts
+	m.ring = append(m.ring, h)
+}
+
+// abrAligner finds the timestamp difference between the active and the
+// target variant from audio frames that both carry.
+type abrAligner struct {
+	maps  map[int]*abrAlignMap
+	votes map[time.Duration]int
+	total int
+
+	// c = target PTS - active PTS of the same content, valid when ready
+	ready bool
+	c     time.Duration
+}
+
+// retarget forgets everything but the audio of the active variant.
+func (al *abrAligner) retarget(active int) {
+	for idx := range al.maps {
+		if idx != active {
+			delete(al.maps, idx)
+		}
+	}
+	al.votes = nil
+	al.total = 0
+	al.ready = false
+	al.c = 0
+}
+
+func (al *abrAligner) hasAudio() bool {
+	for _, m := range al.maps {
+		if len(m.entries) != 0 || len(m.dup) != 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func (al *abrAligner) add(idx int, active int, target int, h uint64, pts time.Duration) {
+	if idx != active && idx != target {
+		return
+	}
+
+	if al.maps == nil {
+		al.maps = make(map[int]*abrAlignMap)
+	}
+	m := al.maps[idx]
+	if m == nil {
+		m = &abrAlignMap{entries: make(map[uint64]time.Duration), dup: make(map[uint64]struct{})}
+		al.maps[idx] = m
+	}
+	m.add(h, pts)
+
+	if al.ready || active < 0 || target < 0 {
+		return
+	}
+
+	other := active
+	if idx == active {
+		other = target
+	}
+	o := al.maps[other]
+	if o == nil {
+		return
+	}
+	if _, ok := m.dup[h]; ok {
+		return
+	}
+	opts, ok := o.entries[h]
+	if !ok {
+		return
+	}
+
+	diff := pts - opts
+	if idx == active {
+		diff = -diff
+	}
+	diff = diff.Round(time.Millisecond)
+
+	if al.votes == nil {
+		al.votes = make(map[time.Duration]int)
+	}
+	al.votes[diff]++
+	al.total++
+
+	if n := al.votes[diff]; n >= abrAlignVotes && n*10 >= al.total*8 {
+		al.ready = true
+		al.c = diff
+	}
+}
+
+// abrItem is a unit of the target variant that waits for the switch, or of
+// the active variant that waits behind the ones buffered before the switch.
+type abrItem struct {
+	audio bool
+	u     *unit.Unit
+	pts   time.Duration
+	key   bool
+}
+
+type abrSeen struct {
+	wall time.Time
+	pts  time.Duration
+}
+
 type abrState struct {
 	Codec       string            `json:"codec"`
 	Mode        string            `json:"mode"`
@@ -164,9 +354,13 @@ type abrState struct {
 	Switches    int               `json:"switches"`
 	LastSwitch  string            `json:"lastSwitch"`
 	SwitchDelay int64             `json:"switchDelayMs"`
-	UpStableFor int64             `json:"upStableForMs"`
-	SimCapKbps  int               `json:"simCapKbps,omitempty"`
-	SimDropped  uint64            `json:"simDropped,omitempty"`
+	// whether the last switch continued the picture exactly, and the picture
+	// time it skipped (+) or repeated (-) otherwise, when known
+	SwitchAligned bool   `json:"switchAligned"`
+	SwitchJump    *int64 `json:"switchJumpMs,omitempty"`
+	UpStableFor   int64  `json:"upStableForMs"`
+	SimCapKbps    int    `json:"simCapKbps,omitempty"`
+	SimDropped    uint64 `json:"simDropped,omitempty"`
 }
 
 type abrPatch struct {
@@ -230,12 +424,38 @@ type abrSession struct {
 	videoTSBase   uint32
 	audioTSBase   uint32
 	lastVideoOut  time.Duration
+	lastVideoPTS  time.Duration // of the active variant, before offset
 	lastFrameDur  time.Duration
 	videoStarted  bool
 	audioSeq      uint16
 	audioNextTS   uint32
 	audioStarted  bool
 	switchReqTime time.Time
+
+	// content alignment of the pending switch
+	align      abrAligner
+	pend       []abrItem // target variant, from a keyframe
+	pendFirst  time.Time // arrival of the first target frame
+	pendNewest time.Duration
+	pendSeen   []abrSeen // arrivals of the last second, to tell a burst from live delivery
+	urgent     bool      // the switch answers packet loss: do not wait for a clean point
+	drain      []abrItem // active variant, not sent yet
+
+	// hold: the active variant waits at a keyframe for a target that trails
+	activeKeys []time.Duration // PTS of its last keyframes
+	holdOK     bool            // keyframes of the two variants line up
+	holdFailed bool
+	holding    bool
+	holdStart  time.Time
+	holdPTS    time.Duration
+	held       []abrItem
+
+	now        func() time.Time
+	writeVideo func(pkt *rtp.Packet, ntp time.Time)
+	writeAudio func(pkt *rtp.Packet, ntp time.Time)
+
+	switchAligned bool
+	switchJump    *time.Duration
 
 	// stats / controller
 	loss         float64
@@ -266,6 +486,30 @@ func (a *abrSession) initialize() {
 	a.audioTSBase = abrRandUint32()
 	a.audioSeq = uint16(abrRandUint32())
 	a.chFatal = make(chan error, 1)
+	a.now = time.Now
+	a.writeVideo = func(pkt *rtp.Packet, ntp time.Time) {
+		a.videoTrack.WriteRTPWithNTP(pkt, ntp) //nolint:errcheck
+	}
+	a.writeAudio = func(pkt *rtp.Packet, ntp time.Time) {
+		a.audioTrack.WriteRTPWithNTP(pkt, ntp) //nolint:errcheck
+	}
+}
+
+func (a *abrSession) logf(level logger.Level, format string, args ...any) {
+	if a.s != nil {
+		a.s.Log(level, format, args...)
+	}
+}
+
+// clearPending drops what was buffered for a switch. Must be called with mutex held.
+func (a *abrSession) clearPending() {
+	a.pend = nil
+	a.pendSeen = nil
+	a.pendFirst = time.Time{}
+	a.holdOK = false
+	a.holdFailed = false
+	a.align.retarget(a.active)
+	a.releaseHold()
 }
 
 func (a *abrSession) fatal(err error) {
@@ -357,6 +601,27 @@ func (a *abrSession) openVariant(idx int) (*abrVariantReader, error) {
 			a.onAudio(idx, u)
 			return nil
 		})
+	} else {
+		// audio that is not forwarded still tells where a variant is in time
+		for _, m := range res.Stream.OrigDesc.Medias {
+			if m.Type != description.MediaTypeAudio || len(m.Formats) == 0 {
+				continue
+			}
+			rate := int64(m.Formats[0].ClockRate())
+			if rate <= 0 {
+				continue
+			}
+			vr.r.OnData(m, m.Formats[0], func(u *unit.Unit) error {
+				if u.NilPayload() {
+					return nil
+				}
+				a.mutex.Lock()
+				a.alignAudio(idx, u, rate)
+				a.mutex.Unlock()
+				return nil
+			})
+			break
+		}
 	}
 
 	return vr, nil
@@ -387,6 +652,7 @@ func (a *abrSession) startVariant(vr *abrVariantReader) {
 		wasActive := cur && a.active == vr.idx
 		if cur && a.target == vr.idx {
 			a.target = -1
+			a.clearPending()
 		}
 		a.mutex.Unlock()
 
@@ -399,7 +665,7 @@ func (a *abrSession) startVariant(vr *abrVariantReader) {
 }
 
 // requestSwitch must be called with mutex held.
-func (a *abrSession) requestSwitch(idx int, why string) {
+func (a *abrSession) requestSwitch(idx int, why string, urgent bool) {
 	if idx < 0 || idx >= len(a.variants) || idx == a.target {
 		return
 	}
@@ -410,15 +676,18 @@ func (a *abrSession) requestSwitch(idx int, why string) {
 			vr.Close()
 		}
 		a.target = -1
+		a.clearPending()
 	}
 
 	if idx == a.active {
 		return
 	}
 
-	a.s.Log(logger.Info, "[abr] switch requested -> %s (%s)", a.variants[idx].Path, why)
+	a.logf(logger.Info, "[abr] switch requested -> %s (%s)", a.variants[idx].Path, why)
 	a.target = idx
-	a.switchReqTime = time.Now()
+	a.switchReqTime = a.now()
+	a.urgent = urgent
+	a.clearPending()
 
 	if _, ok := a.readers[idx]; ok {
 		return
@@ -434,6 +703,7 @@ func (a *abrSession) requestSwitch(idx int, why string) {
 			a.s.Log(logger.Warn, "[abr] cannot open '%s': %v", a.variants[idx].Path, err)
 			if a.target == idx {
 				a.target = -1
+				a.clearPending()
 			}
 			return
 		}
@@ -466,36 +736,342 @@ func (a *abrSession) onVideo(idx int, u *unit.Unit) {
 
 	pts := abrTicksToDur(u.PTS, 90000)
 
-	if idx == a.target && randomAccess {
-		prev := a.active
-		if a.videoStarted {
-			a.offset = a.lastVideoOut + a.lastFrameDur - pts
-		} else {
-			a.offset = -pts
-			a.ntpBase = time.Now()
+	switch {
+	case idx == a.target && a.active < 0:
+		// first variant of the session: start at its first keyframe
+		if !randomAccess {
+			return
 		}
-		a.active = idx
-		a.target = -1
-		a.switches++
-		a.lastSwitch = time.Now()
-		a.switchDelay = time.Since(a.switchReqTime)
-		a.audioStarted = false // re-anchor audio on the new variant
-		a.goodSince = time.Now()
-		a.highLossRuns = 0
+		a.offset = -pts
+		a.ntpBase = a.now()
+		a.finishSwitch("first keyframe")
+		a.sendVideo(u, pts, randomAccess)
 
-		a.s.Log(logger.Info, "[abr] switched to %s at keyframe after %v", a.variants[idx].Path, a.switchDelay)
+	case idx == a.target:
+		a.pendVideo(u, pts, randomAccess)
 
-		if prev >= 0 {
-			if vr, ok := a.readers[prev]; ok {
-				go vr.Close()
+	case idx == a.active:
+		a.fromActive(abrItem{u: u, pts: pts, key: randomAccess})
+	}
+}
+
+// fromActive takes a unit of the active variant. Must be called with mutex held.
+func (a *abrSession) fromActive(it abrItem) {
+	if len(a.drain) != 0 {
+		a.drain = append(a.drain, it)
+		a.drainStep(abrDrainRate)
+	} else {
+		a.emit(it)
+	}
+}
+
+// emit sends a unit of the active variant, unless a switch or a hold takes
+// it. Must be called with mutex held.
+func (a *abrSession) emit(it abrItem) {
+	if it.audio {
+		if a.holding {
+			a.held = append(a.held, it)
+		} else {
+			a.sendAudio(it.u)
+		}
+		return
+	}
+	a.emitVideo(it)
+}
+
+// alignTol is how far two frames of different variants can be apart and
+// still show the same picture. Must be called with mutex held.
+func (a *abrSession) alignTol() time.Duration {
+	return min(max(a.lastFrameDur/2, 5*time.Millisecond), 50*time.Millisecond)
+}
+
+// behind reports whether the active variant has already played the picture
+// of a target frame. Needs align.ready. Must be called with mutex held.
+func (a *abrSession) behind(targetPTS time.Duration) bool {
+	return targetPTS <= a.lastVideoPTS+a.align.c+a.alignTol()
+}
+
+// settled reports whether the target is past the burst of old frames a pull
+// starts with: only then does its position say whether it trails the active
+// variant. Must be called with mutex held.
+func (a *abrSession) settled(now time.Time) bool {
+	for len(a.pendSeen) != 0 && now.Sub(a.pendSeen[0].wall) > 2*abrAlignSettle {
+		a.pendSeen = a.pendSeen[1:]
+	}
+	if len(a.pendSeen) == 0 {
+		return false
+	}
+	first := a.pendSeen[0]
+	age := now.Sub(first.wall)
+	if age < abrAlignSettle {
+		return false
+	}
+	// live delivery advances as fast as the clock
+	return a.pendNewest-first.pts <= age*3/2+abrAlignSlack
+}
+
+// keyframesLineUp reports whether the active variant had a keyframe with the
+// picture of this target keyframe. Must be called with mutex held.
+func (a *abrSession) keyframesLineUp(targetPTS time.Duration) bool {
+	tol := a.alignTol()
+	for _, k := range a.activeKeys {
+		if d := k + a.align.c - targetPTS; d >= -tol && d <= tol {
+			return true
+		}
+	}
+	return false
+}
+
+// pendVideo buffers a frame of the target variant and decides whether to
+// switch without a clean point. Must be called with mutex held.
+//
+// The buffer starts at a keyframe (its head). With the timestamp difference
+// known, the head is either
+//   - ahead: the active variant has not played that picture yet. The switch
+//     is made by emitVideo when the active variant reaches it: exact.
+//   - behind: the active variant is past it. Entering there repeats picture,
+//     so a later keyframe replaces the head. A target that trails the active
+//     variant is always behind: emitVideo then holds the active variant at
+//     its next keyframe until the target delivers that keyframe. Where that
+//     cannot work (keyframes do not line up, or there is no time for it),
+//     the switch is made at a keyframe as it arrives, which repeats only the
+//     delay between the two variants.
+func (a *abrSession) pendVideo(u *unit.Unit, pts time.Duration, key bool) {
+	now := a.now()
+	if a.pendFirst.IsZero() {
+		a.pendFirst = now
+	}
+
+	newHead := false
+	switch {
+	case key && (len(a.pend) == 0 || !a.align.ready || a.behind(a.pend[0].pts)):
+		a.pend = nil
+		newHead = true
+	case len(a.pend) == 0:
+		return // wait for a keyframe
+	}
+
+	a.pend = append(a.pend, abrItem{u: u, pts: pts, key: key})
+	a.pendNewest = pts
+	a.pendSeen = append(a.pendSeen, abrSeen{wall: now, pts: pts})
+
+	if pts-a.pend[0].pts > abrPendMax {
+		for i := len(a.pend) - 1; i > 0; i-- {
+			if a.pend[i].key && !a.pend[i].audio {
+				a.pend = slices.Clone(a.pend[i:])
+				break
 			}
 		}
 	}
 
-	if idx != a.active {
+	since := now.Sub(a.pendFirst)
+	head := a.pend[0].pts
+
+	if !a.align.ready {
+		wait := abrAlignWait
+		if !a.align.hasAudio() {
+			wait = 0
+		}
+		if since >= wait {
+			a.completeSwitch(false, "no common audio")
+		}
 		return
 	}
 
+	if a.holding {
+		switch want := a.holdPTS + a.align.c; {
+		case newHead && head >= want-a.alignTol() && head <= want+a.alignTol():
+			a.completeSwitch(true, "")
+		case newHead && head > want || now.Sub(a.holdStart) >= abrHoldMax:
+			// not the keyframe that was waited for
+			a.holdFailed = true
+			a.holdOK = false
+			a.releaseHold()
+		}
+		return
+	}
+
+	if !a.behind(head) {
+		if since >= abrAlignTimeout {
+			a.completeSwitch(false, "active variant stalled")
+		}
+		return
+	}
+
+	if !a.settled(now) {
+		return
+	}
+
+	// the target trails
+	switch {
+	case a.urgent:
+		// right away, unless that repeats much more than the delay between the two
+		if newHead || a.lastVideoPTS+a.align.c-head <= time.Second {
+			a.completeSwitch(false, "target trails, urgent")
+		}
+	case since >= abrAlignTimeout:
+		a.completeSwitch(false, "timeout")
+	case newHead && !a.holdFailed && a.keyframesLineUp(head):
+		a.holdOK = true // emitVideo holds at the next keyframe
+	case newHead:
+		a.completeSwitch(false, "target trails")
+	}
+}
+
+// completeSwitch makes the target variant the active one, starting with the
+// head of its buffer. Must be called with mutex held.
+func (a *abrSession) completeSwitch(exact bool, why string) {
+	head := a.pend[0]
+
+	var jump *time.Duration
+	if a.align.ready {
+		j := head.pts - (a.lastVideoPTS + a.align.c) - a.lastFrameDur
+		jump = &j
+	}
+
+	if exact {
+		// same content keeps the same output time
+		if off := a.offset - a.align.c; head.pts+off > a.lastVideoOut {
+			a.offset = off
+		} else {
+			exact = false
+		}
+	}
+	if !exact {
+		a.offset = a.lastVideoOut + a.lastFrameDur - head.pts
+		a.audioStarted = false // re-anchor audio on the new variant
+	}
+
+	queue := a.pend
+	a.pend = nil
+	a.switchAligned = exact
+	a.switchJump = jump
+
+	desc := "aligned"
+	if exact && a.holding {
+		desc = fmt.Sprintf("aligned, paused %d ms", a.now().Sub(a.holdStart).Milliseconds())
+	}
+	if !exact {
+		desc = "not aligned: " + why
+		if jump != nil {
+			desc += fmt.Sprintf(", picture jumps %+d ms", jump.Milliseconds())
+		}
+	}
+	if abrDebug {
+		desc += fmt.Sprintf(" [c=%v votes=%d/%d head=%v last=%v newest=%v since=%v]",
+			a.align.c, a.align.votes[a.align.c], a.align.total, head.pts, a.lastVideoPTS,
+			a.pendNewest, a.now().Sub(a.pendFirst))
+	}
+	a.finishSwitch(fmt.Sprintf("%s, %d buffered", desc, len(queue)))
+
+	// frames of the previous variant that were not sent are dropped
+	a.drain = queue
+	a.drainStep(abrDrainRate)
+}
+
+// finishSwitch updates the state after a.offset was set for the target. Must be called with mutex held.
+func (a *abrSession) finishSwitch(desc string) {
+	prev := a.active
+	a.active = a.target
+	a.target = -1
+	a.switches++
+	a.lastSwitch = a.now()
+	a.switchDelay = a.lastSwitch.Sub(a.switchReqTime)
+	a.goodSince = a.lastSwitch
+	a.highLossRuns = 0
+	a.pendFirst = time.Time{}
+	a.pendSeen = nil
+	a.drain = nil
+	a.activeKeys = nil
+	a.holding = false
+	a.held = nil
+	a.holdOK = false
+	a.holdFailed = false
+	a.align.retarget(a.active)
+	if prev < 0 {
+		a.audioStarted = false
+	}
+
+	a.logf(logger.Info, "[abr] switched to %s at keyframe after %v (%s)",
+		a.variants[a.active].Path, a.switchDelay, desc)
+
+	if prev >= 0 {
+		if vr, ok := a.readers[prev]; ok {
+			go vr.Close()
+		}
+	}
+}
+
+// releaseHold sends what a hold kept back. Must be called with mutex held.
+func (a *abrSession) releaseHold() {
+	if !a.holding {
+		return
+	}
+	a.holding = false
+	held := a.held
+	a.held = nil
+	for _, it := range held {
+		if it.audio {
+			a.sendAudio(it.u)
+		} else {
+			a.sendVideo(it.u, it.pts, it.key)
+		}
+	}
+}
+
+// drainStep sends buffered items of the active variant. They are sent
+// faster than they arrive, not all at once: a burst of a second of video
+// would be lost on a real link. Must be called with mutex held.
+func (a *abrSession) drainStep(n int) {
+	if len(a.drain) > abrDrainMax {
+		n = len(a.drain)
+	}
+	for i := 0; i < n && len(a.drain) != 0; i++ {
+		it := a.drain[0]
+		a.drain = a.drain[1:]
+		if len(a.drain) == 0 {
+			a.drain = nil
+		}
+		a.emit(it)
+	}
+}
+
+// emitVideo sends a frame of the active variant, unless the target variant
+// continues from this frame (switch) or will soon (hold). Must be called with mutex held.
+func (a *abrSession) emitVideo(it abrItem) {
+	if a.target >= 0 && a.align.ready && a.videoStarted {
+		// the target has the keyframe for this picture: switch
+		if len(a.pend) != 0 && !a.behind(a.pend[0].pts) && it.pts+a.align.c >= a.pend[0].pts-a.alignTol() {
+			a.completeSwitch(true, "")
+			return
+		}
+
+		if a.holding {
+			a.held = append(a.held, it)
+			if a.now().Sub(a.holdStart) >= abrHoldMax {
+				a.holdFailed = true
+				a.holdOK = false
+				a.releaseHold()
+			}
+			return
+		}
+
+		// the target trails and its keyframes line up with these: it will
+		// deliver this keyframe soon. Wait for it here.
+		if it.key && a.holdOK && !a.holdFailed {
+			a.holding = true
+			a.holdStart = a.now()
+			a.holdPTS = it.pts
+			a.held = append(a.held, it)
+			return
+		}
+	}
+
+	a.sendVideo(it.u, it.pts, it.key)
+}
+
+// sendVideo writes a frame of the active variant. Must be called with mutex held.
+func (a *abrSession) sendVideo(u *unit.Unit, pts time.Duration, key bool) {
 	out := pts + a.offset
 	if a.videoStarted {
 		if d := out - a.lastVideoOut; d > 0 && d < time.Second {
@@ -505,7 +1081,15 @@ func (a *abrSession) onVideo(idx int, u *unit.Unit) {
 		a.lastFrameDur = 40 * time.Millisecond
 	}
 	a.lastVideoOut = out
+	a.lastVideoPTS = pts
 	a.videoStarted = true
+
+	if key {
+		if len(a.activeKeys) >= 4 {
+			a.activeKeys = a.activeKeys[1:]
+		}
+		a.activeKeys = append(a.activeKeys, pts)
+	}
 
 	var packets []*rtp.Packet
 	var err error
@@ -529,7 +1113,14 @@ func (a *abrSession) onVideo(idx int, u *unit.Unit) {
 		if !a.simAllow(len(pkt.Payload) + 12) {
 			continue
 		}
-		a.videoTrack.WriteRTPWithNTP(pkt, ntp) //nolint:errcheck
+		a.writeVideo(pkt, ntp)
+	}
+}
+
+// alignAudio records an audio frame for the aligner. Must be called with mutex held.
+func (a *abrSession) alignAudio(idx int, u *unit.Unit, clockRate int64) {
+	if h, ok := abrPayloadHash(u.Payload); ok {
+		a.align.add(idx, a.active, a.target, h, abrTicksToDur(u.PTS, clockRate))
 	}
 }
 
@@ -537,10 +1128,26 @@ func (a *abrSession) onAudio(idx int, u *unit.Unit) {
 	a.mutex.Lock()
 	defer a.mutex.Unlock()
 
-	if idx != a.active || !a.videoStarted || a.audioTrack == nil {
+	a.alignAudio(idx, u, 48000)
+
+	if a.audioTrack == nil {
 		return
 	}
 
+	switch {
+	case idx == a.target && a.active >= 0:
+		// goes out with the video it belongs to
+		if len(a.pend) != 0 {
+			a.pend = append(a.pend, abrItem{audio: true, u: u})
+		}
+
+	case idx == a.active && a.videoStarted:
+		a.fromActive(abrItem{audio: true, u: u})
+	}
+}
+
+// sendAudio writes audio of the active variant. Must be called with mutex held.
+func (a *abrSession) sendAudio(u *unit.Unit) {
 	out := abrTicksToDur(u.PTS, 48000) + a.offset
 	if out < 0 {
 		return
@@ -567,7 +1174,7 @@ func (a *abrSession) onAudio(idx int, u *unit.Unit) {
 		if !a.simAllow(len(pkt.Payload) + 12) {
 			continue
 		}
-		a.audioTrack.WriteRTPWithNTP(pkt, a.ntpBase.Add(out)) //nolint:errcheck
+		a.writeAudio(pkt, a.ntpBase.Add(out))
 	}
 }
 
@@ -642,7 +1249,7 @@ func (a *abrSession) onLossReport(loss float64) {
 			a.upStable = min(a.upStable*2, abrUpStableMax)
 		}
 		a.lastUp = time.Time{}
-		a.requestSwitch(a.active+1, fmt.Sprintf("loss %.0f%%", loss*100))
+		a.requestSwitch(a.active+1, fmt.Sprintf("loss %.0f%%", loss*100), true)
 		return
 	}
 
@@ -656,7 +1263,7 @@ func (a *abrSession) onLossReport(loss float64) {
 			}
 		}
 		a.lastUp = now
-		a.requestSwitch(a.active-1, fmt.Sprintf("no loss for %v", a.upStable))
+		a.requestSwitch(a.active-1, fmt.Sprintf("no loss for %v", a.upStable), false)
 	}
 }
 
@@ -668,17 +1275,18 @@ func (a *abrSession) state() *abrState {
 
 func (a *abrSession) stateLocked() *abrState {
 	st := &abrState{
-		Codec:       a.codec,
-		Mode:        a.mode,
-		Variants:    a.variants,
-		Loss:        a.loss,
-		PLIs:        a.plis,
-		NACKs:       a.nacks,
-		Switches:    a.switches,
-		SwitchDelay: a.switchDelay.Milliseconds(),
-		UpStableFor: a.upStable.Milliseconds(),
-		SimCapKbps:  a.simCapKbps,
-		SimDropped:  a.simDropped,
+		Codec:         a.codec,
+		Mode:          a.mode,
+		Variants:      a.variants,
+		Loss:          a.loss,
+		PLIs:          a.plis,
+		NACKs:         a.nacks,
+		Switches:      a.switches,
+		SwitchDelay:   a.switchDelay.Milliseconds(),
+		SwitchAligned: a.switchAligned,
+		UpStableFor:   a.upStable.Milliseconds(),
+		SimCapKbps:    a.simCapKbps,
+		SimDropped:    a.simDropped,
 	}
 	if a.active >= 0 {
 		v := a.variants[a.active]
@@ -687,6 +1295,10 @@ func (a *abrSession) stateLocked() *abrState {
 	if a.target >= 0 {
 		v := a.variants[a.target]
 		st.Pending = &v
+	}
+	if a.switchJump != nil {
+		ms := a.switchJump.Milliseconds()
+		st.SwitchJump = &ms
 	}
 	if !a.lastSwitch.IsZero() {
 		st.LastSwitch = a.lastSwitch.Format(time.RFC3339Nano)
@@ -760,7 +1372,7 @@ func (a *abrSession) patch(body []byte) (*abrState, error) {
 		if p.Mode == "" {
 			a.mode = "manual"
 		}
-		a.requestSwitch(target, "PATCH")
+		a.requestSwitch(target, "PATCH", false)
 	}
 
 	return a.stateLocked(), nil
@@ -943,7 +1555,7 @@ func (s *session) runReadABR(
 
 	a.mutex.Lock()
 	a.target = start
-	a.switchReqTime = time.Now()
+	a.switchReqTime = a.now()
 	a.readers[start] = vr
 	a.startVariant(vr)
 	a.mutex.Unlock()
