@@ -64,5 +64,5 @@ paths:
   "~^([^/]+)/([^/]+)$":
     sourceOnDemand: no
     abrVariants:
-      - { path: pull/$G1/$G2_hdxrtc, codec: h264, name: 1080p, bitrate: 3000000 }
-      - { path: pull/$G1/$G2_sdxrtc,  codec: h264, name: 720p,   bitrate: 1500000 }
+      - { path: pull/$G1/$G2_hdx, codec: h264, name: 1080p, bitrate: 3000000 }
+      - { path: pull/$G1/$G2_sdx,  codec: h264, name: 720p,   bitrate: 1500000 }
