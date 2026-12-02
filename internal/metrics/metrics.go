@@ -88,6 +88,7 @@ const (
 	metricsTypeRTMPSConns     metricsType = "rtmps_conns"
 	metricsTypeSRTConns       metricsType = "srt_conns"
 	metricsTypeWebRTCSessions metricsType = "webrtc_sessions"
+	metricsTypeFLVConns       metricsType = "flv_conns"
 	metricsTypeMoQSessions    metricsType = "moq_sessions"
 )
 
@@ -258,6 +259,7 @@ func (m *Metrics) onMetrics(ctx *gin.Context) {
 	rtmpsConnFilter := ctx.Query("rtmps_conn")
 	srtConnFilter := ctx.Query("srt_conn")
 	webrtcSessionFilter := ctx.Query("webrtc_session")
+	flvConnFilter := ctx.Query("flv_conn")
 	moqSessionFilter := ctx.Query("moq_session")
 
 	anyFilterActive := pathFilter != "" ||
@@ -272,6 +274,7 @@ func (m *Metrics) onMetrics(ctx *gin.Context) {
 		rtmpsConnFilter != "" ||
 		srtConnFilter != "" ||
 		webrtcSessionFilter != "" ||
+		flvConnFilter != "" ||
 		moqSessionFilter != ""
 
 	var out strings.Builder
@@ -1099,6 +1102,43 @@ func (m *Metrics) onMetrics(ctx *gin.Context) {
 			metricFloat(&out, "webrtc_sessions_rtp_packets_jitter", "", 0)
 			metric(&out, "webrtc_sessions_rtcp_packets_received", "", 0)
 			metric(&out, "webrtc_sessions_rtcp_packets_sent", "", 0)
+			out.WriteString("\n")
+		}
+	}
+
+	// HTTP-FLV is served by the WebRTC server
+	var flvServer defs.APIFLVServer
+	if !interfaceIsEmpty(webRTCServer) {
+		flvServer, _ = webRTCServer.(defs.APIFLVServer)
+	}
+
+	if flvServer != nil &&
+		(typ == "" || typ == metricsTypeFLVConns) &&
+		(!anyFilterActive || flvConnFilter != "") {
+		data, err := flvServer.APIFLVConnsList()
+		if err == nil && len(data.Items) != 0 {
+			out.WriteString("# HTTP-FLV connections\n")
+			for _, i := range data.Items {
+				if flvConnFilter == "" || flvConnFilter == i.ID.String() {
+					labels := formatLabels(map[string]string{
+						"id":         i.ID.String(),
+						"path":       i.Path,
+						"sourcePath": i.SourcePath,
+					})
+
+					metric(&out, "flv_conns", labels, 1)
+					metric(&out, "flv_conns_created_timestamp_seconds", labels, i.Created.Unix())
+					metric(&out, "flv_conns_outbound_bytes", labels, int64(i.OutboundBytes))
+					metric(&out, "flv_conns_outbound_frames_discarded", labels, int64(i.OutboundFramesDiscarded))
+				}
+			}
+			out.WriteString("\n")
+		} else if flvConnFilter == "" {
+			out.WriteString("# HTTP-FLV connections\n")
+			metric(&out, "flv_conns", "", 0)
+			metric(&out, "flv_conns_created_timestamp_seconds", "", 0)
+			metric(&out, "flv_conns_outbound_bytes", "", 0)
+			metric(&out, "flv_conns_outbound_frames_discarded", "", 0)
 			out.WriteString("\n")
 		}
 	}

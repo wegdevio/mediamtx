@@ -282,6 +282,12 @@ webrtc_sessions_rtp_packets_jitter 0
 webrtc_sessions_rtcp_packets_received 0
 webrtc_sessions_rtcp_packets_sent 0
 
+# HTTP-FLV connections
+flv_conns 0
+flv_conns_created_timestamp_seconds 0
+flv_conns_outbound_bytes 0
+flv_conns_outbound_frames_discarded 0
+
 # MoQ sessions
 # The id label is deprecated.
 # The remoteAddr label is deprecated.

@@ -66,6 +66,7 @@ const (
 	APIPathReaderTypeSRTConn       APIPathReaderType = "srtConn"
 	APIPathReaderTypeWebRTCSession APIPathReaderType = "webRTCSession"
 	APIPathReaderTypeMoQSession    APIPathReaderType = "moqSession"
+	APIPathReaderTypeFLVConn       APIPathReaderType = "flvConn"
 	APIPathReaderTypeHidden        APIPathReaderType = "hidden"
 )
 

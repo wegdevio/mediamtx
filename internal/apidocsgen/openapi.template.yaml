@@ -1863,6 +1863,105 @@ paths:
         "500":
           $ref: "#/components/responses/InternalServerError"
 
+  /v3/flv/conns/list:
+    get:
+      operationId: flvConnsList
+      tags: [HTTP-FLV]
+      summary: returns all HTTP-FLV connections.
+      description: ""
+      parameters:
+        - name: page
+          in: query
+          description: page number.
+          schema:
+            type: integer
+            default: 0
+        - name: itemsPerPage
+          in: query
+          description: items per page.
+          schema:
+            type: integer
+            default: 100
+      responses:
+        "200":
+          description: the request was successful.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FLVConnList"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+
+  /v3/flv/conns/get/{id}:
+    get:
+      operationId: flvConnsGet
+      tags: [HTTP-FLV]
+      summary: returns a HTTP-FLV connection.
+      description: ""
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: ID of the connection.
+          schema:
+            type: string
+      responses:
+        "200":
+          description: the request was successful.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FLVConn"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          description: connection not found.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+
+  /v3/flv/conns/kick/{id}:
+    post:
+      operationId: flvConnsKick
+      tags: [HTTP-FLV]
+      summary: kicks out a HTTP-FLV connection from the server.
+      description: ""
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: ID of the connection.
+          schema:
+            type: string
+      responses:
+        "200":
+          description: the request was successful.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OK"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          description: connection not found.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+
   /v3/moq/sessions/list:
     get:
       operationId: moqSessionsList

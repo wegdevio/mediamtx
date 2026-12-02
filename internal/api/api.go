@@ -234,6 +234,13 @@ func (a *API) Initialize() error {
 		group.POST("/webrtcsessions/kick/:id", a.onWebRTCSessionsKick)
 	}
 
+	// HTTP-FLV is served by the WebRTC server
+	if a.flvServer() != nil {
+		group.GET("/flv/conns/list", a.onFLVConnsList)
+		group.GET("/flv/conns/get/:id", a.onFLVConnsGet)
+		group.POST("/flv/conns/kick/:id", a.onFLVConnsKick)
+	}
+
 	if !interfaceIsEmpty(a.SRTServer) {
 		group.GET("/srt/conns/list", a.onSRTConnsList)
 		group.GET("/srt/conns/get/:id", a.onSRTConnsGet)

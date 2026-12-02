@@ -42,6 +42,9 @@ const (
 // ErrSessionNotFound is returned when a session is not found.
 var ErrSessionNotFound = errors.New("session not found")
 
+// ErrFLVConnNotFound is returned when a HTTP-FLV connection is not found.
+var ErrFLVConnNotFound = errors.New("connection not found")
+
 func interfaceIsEmpty(i any) bool {
 	return reflect.ValueOf(i).Kind() != reflect.Pointer || reflect.ValueOf(i).IsNil()
 }
@@ -233,6 +236,9 @@ type Server struct {
 	iceTCPMux        *webrtc.TCPMuxWrapper
 	sessions         map[*session]struct{}
 	sessionsBySecret map[uuid.UUID]*session
+
+	flvMutex sync.RWMutex
+	flvConns map[uuid.UUID]*flvReader
 
 	// in
 	chListenError          chan error

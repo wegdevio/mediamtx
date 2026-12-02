@@ -40,6 +40,7 @@ func TestMediaIdentityJSON(t *testing.T) {
 		{"hls", func(exp *time.Time) any { return defs.APIHLSSession{User: "somebody", ExpiresAt: exp} }},
 		{"webrtc", func(exp *time.Time) any { return defs.APIWebRTCSession{User: "somebody", ExpiresAt: exp} }},
 		{"moq", func(exp *time.Time) any { return defs.APIMoQSession{User: "somebody", ExpiresAt: exp} }},
+		{"flv", func(exp *time.Time) any { return defs.APIFLVConn{User: "somebody", ExpiresAt: exp} }},
 	} {
 		t.Run(ca.name, func(t *testing.T) {
 			for _, exp := range []*time.Time{nil, &expiresAt} {

@@ -150,6 +150,12 @@ webrtc_sessions_outbound_rtp_packets{path="[path]",state="[state]"} 123
 webrtc_sessions_outbound_rtcp_packets{path="[path]",state="[state]"} 123
 webrtc_sessions_outbound_frames_discarded{path="[path]",state="[state]"} 12
 
+# HTTP-FLV connections
+flv_conns{path="[path]",sourcePath="[sourcePath]"} 1
+flv_conns_created_timestamp_seconds{path="[path]",sourcePath="[sourcePath]"} 1764662400
+flv_conns_outbound_bytes{path="[path]",sourcePath="[sourcePath]"} 187
+flv_conns_outbound_frames_discarded{path="[path]",sourcePath="[sourcePath]"} 12
+
 # MoQ sessions
 moq_sessions{path="[path]",state="[state]"} 1
 moq_sessions_inbound_bytes{path="[path]",state="[state]"} 1234
@@ -164,7 +170,7 @@ Bitrates are not provided directly as metrics because they can be computed from 
 
 Metrics can be filtered by using HTTP query parameters:
 
-- `type=[TYPE]`: show metrics of a certain type only. TYPE can be `paths`, `forward_dests`, `hls_sessions`, `hls_muxers`, `rtsp_conns`, `rtsp_sessions`, `rtsps_conns`, `rtsps_sessions`, `rtmp_conns`, `rtmps_conns`, `srt_conns`, `webrtc_sessions`, `moq_sessions`.
+- `type=[TYPE]`: show metrics of a certain type only. TYPE can be `paths`, `forward_dests`, `hls_sessions`, `hls_muxers`, `rtsp_conns`, `rtsp_sessions`, `rtsps_conns`, `rtsps_sessions`, `rtmp_conns`, `rtmps_conns`, `srt_conns`, `webrtc_sessions`, `flv_conns`, `moq_sessions`.
 - `path=[PATH]`: show metrics belonging to a specific path only
 - `hls_muxer=[PATH]`: show metrics belonging to a specific HLS muxer only
 - `hls_session=[ID]`: show metrics belonging to a specific HLS session only
@@ -177,4 +183,5 @@ Metrics can be filtered by using HTTP query parameters:
 - `srt_conn=[ID]` show metrics belonging to a specific SRT connection only
 - `webrtc_session=[ID]` show metrics belonging to a specific WebRTC session only
 - `forward_dest=[ID]` show metrics belonging to a specific forward destination only
+- `flv_conn=[ID]` show metrics belonging to a specific HTTP-FLV connection only
 - `moq_session=[ID]` show metrics belonging to a specific MoQ session only

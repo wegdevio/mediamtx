@@ -79,6 +79,14 @@ var structs = []struct {
 		typ:          reflect.TypeOf(conf.OptionalAuthInternalUser{}),
 	},
 	{
+		externalName: "FLVConn",
+		typ:          reflect.TypeOf(defs.APIFLVConn{}),
+	},
+	{
+		externalName: "FLVConnList",
+		typ:          reflect.TypeOf(defs.APIFLVConnList{}),
+	},
+	{
 		externalName: "MoQSession",
 		typ:          reflect.TypeOf(defs.APIMoQSession{}),
 	},

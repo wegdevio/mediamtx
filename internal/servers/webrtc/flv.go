@@ -19,6 +19,8 @@ import (
 	"net"
 	"net/http"
 	"slices"
+	"sort"
+	"sync/atomic"
 	"time"
 
 	"github.com/bluenviron/gortmplib/pkg/amf0"
@@ -48,7 +50,7 @@ type flvConn struct {
 	buf      bytes.Buffer
 	mw       *message.Writer
 	rr       *rawmessage.Reader
-	sent     uint64
+	sent     atomic.Uint64
 	tsOffset time.Duration
 	tsSet    bool
 
@@ -115,7 +117,7 @@ func (c *flvConn) writeRaw(b []byte) error {
 	}
 
 	n, err := c.w.Write(b)
-	c.sent += uint64(n)
+	c.sent.Add(uint64(n))
 	return err
 }
 
@@ -126,7 +128,7 @@ func (c *flvConn) BytesReceived() uint64 {
 
 // BytesSent implements gortmplib.Conn.
 func (c *flvConn) BytesSent() uint64 {
-	return c.sent
+	return c.sent.Load()
 }
 
 // Read implements gortmplib.Conn. Nothing is received from a HTTP client.
@@ -207,10 +209,21 @@ func (flvNetConn) SetWriteDeadline(time.Time) error {
 
 // flvReader is the defs.Reader of a HTTP-FLV request.
 type flvReader struct {
-	s      *httpServer
-	uuid   uuid.UUID
-	remote string
-	closed chan struct{}
+	s         *httpServer
+	uuid      uuid.UUID
+	created   time.Time
+	remote    string
+	path      string
+	query     string
+	userAgent string
+	closed    chan struct{}
+
+	// set before the reader is registered in the server
+	sourcePath string
+	user       string
+	expiresAt  *time.Time
+	conn       *flvConn
+	reader     *stream.Reader
 }
 
 // Log implements logger.Writer.
@@ -230,9 +243,90 @@ func (r *flvReader) Close() {
 // APIReaderDescribe implements defs.Reader.
 func (r *flvReader) APIReaderDescribe() *defs.APIPathReader {
 	return &defs.APIPathReader{
-		Type: defs.APIPathReaderTypeWebRTCSession,
+		Type: defs.APIPathReaderTypeFLVConn,
 		ID:   r.uuid.String(),
 	}
+}
+
+func (r *flvReader) apiItem() defs.APIFLVConn {
+	return defs.APIFLVConn{
+		ID:                      r.uuid,
+		Created:                 r.created,
+		RemoteAddr:              r.remote,
+		Path:                    r.path,
+		SourcePath:              r.sourcePath,
+		Query:                   r.query,
+		User:                    r.user,
+		ExpiresAt:               r.expiresAt,
+		UserAgent:               r.userAgent,
+		OutboundBytes:           r.conn.BytesSent(),
+		OutboundFramesDiscarded: r.reader.OutboundFramesDiscarded(),
+	}
+}
+
+func (s *Server) addFLVConn(r *flvReader) {
+	s.flvMutex.Lock()
+	defer s.flvMutex.Unlock()
+	if s.flvConns == nil {
+		s.flvConns = make(map[uuid.UUID]*flvReader)
+	}
+	s.flvConns[r.uuid] = r
+}
+
+func (s *Server) removeFLVConn(r *flvReader) {
+	s.flvMutex.Lock()
+	defer s.flvMutex.Unlock()
+	delete(s.flvConns, r.uuid)
+}
+
+// APIFLVConnsList implements defs.APIFLVServer.
+func (s *Server) APIFLVConnsList() (*defs.APIFLVConnList, error) {
+	s.flvMutex.RLock()
+	defer s.flvMutex.RUnlock()
+
+	data := &defs.APIFLVConnList{
+		Items: make([]defs.APIFLVConn, 0, len(s.flvConns)),
+	}
+	for _, r := range s.flvConns {
+		data.Items = append(data.Items, r.apiItem())
+	}
+
+	sort.Slice(data.Items, func(i, j int) bool {
+		if !data.Items[i].Created.Equal(data.Items[j].Created) {
+			return data.Items[i].Created.Before(data.Items[j].Created)
+		}
+		return data.Items[i].ID.String() < data.Items[j].ID.String()
+	})
+
+	return data, nil
+}
+
+// APIFLVConnsGet implements defs.APIFLVServer.
+func (s *Server) APIFLVConnsGet(id uuid.UUID) (*defs.APIFLVConn, error) {
+	s.flvMutex.RLock()
+	defer s.flvMutex.RUnlock()
+
+	r, ok := s.flvConns[id]
+	if !ok {
+		return nil, ErrFLVConnNotFound
+	}
+
+	item := r.apiItem()
+	return &item, nil
+}
+
+// APIFLVConnsKick implements defs.APIFLVServer.
+func (s *Server) APIFLVConnsKick(id uuid.UUID) error {
+	s.flvMutex.RLock()
+	defer s.flvMutex.RUnlock()
+
+	r, ok := s.flvConns[id]
+	if !ok {
+		return ErrFLVConnNotFound
+	}
+
+	r.Close()
+	return nil
 }
 
 // flvPickVariant picks the variant of an ABR path served by HTTP-FLV.
@@ -245,10 +339,14 @@ func (s *httpServer) onFLV(ctx *gin.Context, pathName string) {
 	creds.FromHTTP(ctx.Request)
 
 	fr := &flvReader{
-		s:      s,
-		uuid:   uuid.New(),
-		remote: httpp.RemoteAddr(ctx),
-		closed: make(chan struct{}),
+		s:         s,
+		uuid:      uuid.New(),
+		created:   time.Now(),
+		remote:    httpp.RemoteAddr(ctx),
+		path:      pathName,
+		query:     ctx.Request.URL.RawQuery,
+		userAgent: ctx.Request.Header.Get("User-Agent"),
+		closed:    make(chan struct{}),
 	}
 
 	accessReq := defs.PathAccessRequest{
@@ -269,6 +367,11 @@ func (s *httpServer) onFLV(ctx *gin.Context, pathName string) {
 	if err != nil {
 		s.writeFLVError(ctx, err)
 		return
+	}
+
+	if confRes.AuthRes != nil {
+		fr.user = confRes.AuthRes.User
+		fr.expiresAt = confRes.AuthRes.ExpiresAt
 	}
 
 	// ABR paths are virtual: serve one of their variants
@@ -362,6 +465,13 @@ func (s *httpServer) onFLV(ctx *gin.Context, pathName string) {
 
 	res.Stream.AddReader(r)
 	defer res.Stream.RemoveReader(r)
+
+	// listed once the reader is started, unlisted before it is stopped
+	fr.sourcePath = res.Path.Name()
+	fr.conn = c
+	fr.reader = r
+	s.parent.addFLVConn(fr)
+	defer s.parent.removeFLVConn(fr)
 
 	select {
 	case err = <-r.Error():
