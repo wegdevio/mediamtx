@@ -161,6 +161,26 @@ func anyPathHasDeprecatedCredentials(pathDefaults Path, paths map[string]*Option
 	return false
 }
 
+func rtspDigestEnabled(conf *Conf) bool {
+	return conf.RTSP && slices.Contains(conf.RTSPAuthMethods, RTSPAuthMethod(auth.MethodDigestMD5))
+}
+
+func validateInternalAuthCredentials(user HashableCredential, pass HashableCredential, digest bool) error {
+	if user == "" {
+		return fmt.Errorf("empty usernames are not supported")
+	}
+
+	if user == "any" && pass != "" {
+		return fmt.Errorf("using a password with 'any' user is not supported")
+	}
+
+	if digest && (user.IsHashed() || pass.IsHashed()) {
+		return fmt.Errorf("when RTSP digest is enabled, hashed credentials cannot be used")
+	}
+
+	return nil
+}
+
 func deepClone(rv reflect.Value) reflect.Value {
 	switch rv.Kind() {
 	case reflect.Pointer:
@@ -251,6 +271,8 @@ var defaultAuthInternalUsers = []AuthInternalUser{
 
 // Conf is a configuration.
 type Conf struct {
+	// Groups are the ones of mediamtx.yml, in that order.
+
 	// General
 	LogLevel            LogLevel        `json:"logLevel"`
 	LogDestinations     LogDestinations `json:"logDestinations"`
@@ -283,7 +305,6 @@ type Conf struct {
 	AuthJWTInHTTPQuery        *bool                        `json:"authJWTInHTTPQuery,omitempty" deprecated:"true"`
 	AuthJWTIssuer             string                       `json:"authJWTIssuer"`
 	AuthJWTAudience           string                       `json:"authJWTAudience"`
-	AuthInternalUsersComputed []AuthInternalUser           `json:"-"` // filled by Validate()
 
 	// Control API
 	API               bool       `json:"api"`
@@ -437,9 +458,10 @@ type Conf struct {
 	PathDefaults Path `json:"pathDefaults"`
 
 	// Paths
-	OptionalPaths            map[string]*OptionalPath `json:"paths"`
-	Paths                    map[string]*Path         `json:"-"` // filled by Validate()
-	HasDeprecatedCredentials bool                     `json:"-"` // filled by Validate()
+	OptionalPaths map[string]*OptionalPath `json:"paths"`
+	Paths         map[string]*Path         `json:"-"` // filled by Validate()
+
+	HasDeprecatedCredentials bool `json:"-"` // filled by Validate()
 }
 
 func (conf *Conf) setDefaults() {
@@ -631,6 +653,9 @@ func (conf Conf) Clone() *Conf {
 
 // validate checks the configuration for errors, converts deprecated fields into new ones, fills computed fields.
 func (conf *Conf) validate(l logger.Writer) error {
+	// Groups are the ones of mediamtx.yml, in that order,
+	// except for groups that depend on other ones.
+
 	if l == nil {
 		l = &nilLogger{}
 	}
@@ -664,11 +689,6 @@ func (conf *Conf) validate(l logger.Writer) error {
 		return fmt.Errorf("'udpMaxPayloadSize' must be less than 1472")
 	}
 
-	// SRT carries the latency as 16-bit milliseconds.
-	if conf.SRTMinLatency < 0 || conf.SRTMinLatency > Duration(65535*time.Millisecond) {
-		return fmt.Errorf("'srtMinLatency' must be between 0 and 65535ms")
-	}
-
 	// Authentication (deprecated params)
 
 	if conf.ExternalAuthenticationURL != nil {
@@ -684,33 +704,16 @@ func (conf *Conf) validate(l logger.Writer) error {
 				"(publishUser, publishPass, publishIPs, readUser, readPass, readIPs) cannot be used together")
 		}
 
+		notice := "These have been replaced by 'authInternalUsers'"
+		if conf.AuthMethod != AuthMethodInternal {
+			notice = "These are ignored with 'authMethod: " + string(conf.AuthMethod) + "'"
+		}
 		l.Log(logger.Warn, "you are using one or more authentication-related deprecated parameters "+
-			"(publishUser, publishPass, publishIPs, readUser, readPass, readIPs). "+
-			"These have been replaced by 'authInternalUsers'")
+			"(publishUser, publishPass, publishIPs, readUser, readPass, readIPs). %s", notice)
 
 		conf.HasDeprecatedCredentials = true
-
-		conf.AuthInternalUsersComputed = []AuthInternalUser{
-			{
-				User: "any",
-				IPs:  IPNetworks{mustParseCIDR("127.0.0.1/32"), mustParseCIDR("::1/128")},
-				Permissions: []AuthInternalUserPermission{
-					{
-						Action: AuthActionAPI,
-					},
-					{
-						Action: AuthActionMetrics,
-					},
-					{
-						Action: AuthActionPprof,
-					},
-				},
-			},
-		}
 	} else {
 		conf.HasDeprecatedCredentials = false
-
-		conf.AuthInternalUsersComputed = conf.AuthInternalUsers
 	}
 
 	// Control API (deprecated params)
@@ -732,7 +735,7 @@ func (conf *Conf) validate(l logger.Writer) error {
 		}
 	}
 
-	// Metrics (deprecated params)
+	// Metrics server (deprecated params)
 
 	if conf.MetricsAllowOrigins != nil && len(*conf.MetricsAllowOrigins) != 0 {
 		l.Log(logger.Warn, "parameter 'metricsAllowOrigins' is deprecated and will be removed in a future release")
@@ -743,7 +746,7 @@ func (conf *Conf) validate(l logger.Writer) error {
 		conf.MetricsAllowOrigins = &[]string{*conf.MetricsAllowOrigin}
 	}
 
-	// Metrics
+	// Metrics server
 
 	if conf.Metrics {
 		if conf.MetricsAddress == "" {
@@ -751,7 +754,7 @@ func (conf *Conf) validate(l logger.Writer) error {
 		}
 	}
 
-	// PPROF (deprecated params)
+	// PPROF server (deprecated params)
 
 	if conf.PPROFAllowOrigins != nil && len(*conf.PPROFAllowOrigins) != 0 {
 		l.Log(logger.Warn, "parameter 'pprofAllowOrigins' is deprecated and will be removed in a future release")
@@ -762,7 +765,7 @@ func (conf *Conf) validate(l logger.Writer) error {
 		conf.PPROFAllowOrigins = &[]string{*conf.PPROFAllowOrigin}
 	}
 
-	// PPROF
+	// PPROF server
 
 	if conf.PPROF {
 		if conf.PPROFAddress == "" {
@@ -770,14 +773,14 @@ func (conf *Conf) validate(l logger.Writer) error {
 		}
 	}
 
-	// Playback (deprecated params)
+	// Playback server (deprecated params)
 
 	if conf.PlaybackAllowOrigin != nil {
 		l.Log(logger.Warn, "parameter 'playbackAllowOrigin' is deprecated and has been replaced with 'playbackAllowOrigins'")
 		conf.PlaybackAllowOrigins = []string{*conf.PlaybackAllowOrigin}
 	}
 
-	// Playback
+	// Playback server
 
 	if conf.Playback {
 		if conf.PlaybackAddress == "" {
@@ -817,14 +820,14 @@ func (conf *Conf) validate(l logger.Writer) error {
 		conf.RTSPServerKey = *conf.ServerKey
 	}
 
-	// RTMP (deprecated params)
+	// RTMP server (deprecated params)
 
 	if conf.RTMPDisable != nil {
 		l.Log(logger.Warn, "parameter 'rtmpDisabled' is deprecated and has been replaced with 'rtmp'")
 		conf.RTMP = !*conf.RTMPDisable
 	}
 
-	// RTMP
+	// RTMP server
 
 	if conf.RTMP {
 		if conf.RTMPAddress == "" {
@@ -832,7 +835,7 @@ func (conf *Conf) validate(l logger.Writer) error {
 		}
 	}
 
-	// HLS (deprecated params)
+	// HLS server (deprecated params)
 
 	if conf.HLSDisable != nil {
 		l.Log(logger.Warn, "parameter 'hlsDisable' is deprecated and has been replaced with 'hls'")
@@ -844,7 +847,7 @@ func (conf *Conf) validate(l logger.Writer) error {
 		conf.HLSAllowOrigins = []string{*conf.HLSAllowOrigin}
 	}
 
-	// HLS
+	// HLS server
 
 	if conf.HLS {
 		if conf.HLSAddress == "" {
@@ -870,21 +873,13 @@ func (conf *Conf) validate(l logger.Writer) error {
 		return fmt.Errorf("'hlsCDNSecret' %w", err)
 	}
 
-	if err := checkURLNotRedacted(conf.AuthHTTPAddress); err != nil {
-		return fmt.Errorf("'authHTTPAddress' %w", err)
-	}
-
-	if err := checkURLNotRedacted(conf.AuthJWTJWKS); err != nil {
-		return fmt.Errorf("'authJWTJWKS' %w", err)
-	}
-
 	if conf.HLSCDNSecret != "" {
 		if !rePlainCredential.MatchString(conf.HLSCDNSecret) {
 			return fmt.Errorf("'hlsCDNSecret' contains unsupported characters. Supported are: %s", plainCredentialSupportedChars)
 		}
 	}
 
-	// WebRTC (deprecated params)
+	// WebRTC server (deprecated params)
 
 	if conf.WebRTCDisable != nil {
 		l.Log(logger.Warn, "parameter 'webrtcDisable' is deprecated and has been replaced with 'webrtc'")
@@ -943,7 +938,7 @@ func (conf *Conf) validate(l logger.Writer) error {
 		conf.WebRTCAllowOrigins = []string{*conf.WebRTCAllowOrigin}
 	}
 
-	// WebRTC
+	// WebRTC server
 
 	for _, server := range conf.WebRTCICEServers2Computed {
 		if err := checkNotRedacted(server.Username); err != nil {
@@ -982,6 +977,14 @@ func (conf *Conf) validate(l logger.Writer) error {
 		}
 	}
 
+	// SRT server
+
+	if conf.SRTMinLatency < 0 || conf.SRTMinLatency > Duration(65535*time.Millisecond) {
+		return fmt.Errorf("'srtMinLatency' must be between 0 and 65535ms")
+	}
+
+	// MoQ server (deprecated params)
+
 	if conf.MoQHTTPS2Address != nil {
 		l.Log(logger.Warn, "parameter 'moqHTTPS2Address' is deprecated "+
 			"and has been replaced with 'moqHTTP2Address'")
@@ -993,6 +996,8 @@ func (conf *Conf) validate(l logger.Writer) error {
 			"and has been replaced with 'moqHTTP3Address'")
 		conf.MoQHTTP3Address = *conf.MoQHTTPS3Address
 	}
+
+	// MoQ server
 
 	if conf.MoQ && conf.MoQQUICAddress == "" {
 		return fmt.Errorf("'moqQUICAddress' must be set when MoQ is enabled")
@@ -1054,8 +1059,9 @@ func (conf *Conf) validate(l logger.Writer) error {
 	}
 
 	conf.Paths = make(map[string]*Path)
+	pathNames := sortedKeys(conf.OptionalPaths)
 
-	for _, name := range sortedKeys(conf.OptionalPaths) {
+	for _, name := range pathNames {
 		optional := conf.OptionalPaths[name]
 		if optional == nil {
 			optional = &OptionalPath{
@@ -1068,35 +1074,40 @@ func (conf *Conf) validate(l logger.Writer) error {
 		conf.Paths[name] = pconf
 	}
 
-	for _, name := range sortedKeys(conf.OptionalPaths) {
-		err := conf.Paths[name].validate(conf, name, l)
+	digest := rtspDigestEnabled(conf)
+
+	for _, name := range pathNames {
+		err := conf.Paths[name].validate(conf, name, digest, l)
 		if err != nil {
 			return err
 		}
 	}
 
 	// Authentication
-	// (moved after Path.validate since it can change AuthInternalUsersComputed)
 
-	for _, u := range conf.AuthInternalUsersComputed {
+	for _, u := range conf.AuthInternalUsers {
 		if err := checkNotRedacted(string(u.Pass)); err != nil {
 			return fmt.Errorf("'pass' %w", err)
 		}
 	}
 
-	switch conf.AuthMethod {
-	case AuthMethodInternal:
-		for _, u := range conf.AuthInternalUsersComputed {
-			// https://github.com/bluenviron/gortsplib/blob/55556f1ecfa2bd51b29fe14eddd70512a0361cbd/server_conn.go#L155-L156
-			if u.User == "" {
-				return fmt.Errorf("empty usernames are not supported")
-			}
-
-			if u.User == "any" && u.Pass != "" {
-				return fmt.Errorf("using a password with 'any' user is not supported")
+	if conf.AuthMethod == AuthMethodInternal && !conf.HasDeprecatedCredentials {
+		for _, u := range conf.AuthInternalUsers {
+			if err := validateInternalAuthCredentials(u.User, u.Pass, digest); err != nil {
+				return err
 			}
 		}
+	}
 
+	if err := checkURLNotRedacted(conf.AuthHTTPAddress); err != nil {
+		return fmt.Errorf("'authHTTPAddress' %w", err)
+	}
+
+	if err := checkURLNotRedacted(conf.AuthJWTJWKS); err != nil {
+		return fmt.Errorf("'authJWTJWKS' %w", err)
+	}
+
+	switch conf.AuthMethod {
 	case AuthMethodHTTP:
 		if conf.AuthHTTPAddress == "" {
 			return fmt.Errorf("'authHTTPAddress' is empty")
@@ -1129,7 +1140,6 @@ func (conf *Conf) validate(l logger.Writer) error {
 	}
 
 	// RTSP server
-	// (moved after authentication validation since it depends on AuthInternalUsersComputed)
 
 	if conf.RTSP {
 		if conf.RTSPEncryption == EncryptionNo || conf.RTSPEncryption == EncryptionOptional {
@@ -1198,15 +1208,8 @@ func (conf *Conf) validate(l logger.Writer) error {
 			return fmt.Errorf("at least one 'rtspAuthMethods' must be provided")
 		}
 
-		if slices.Contains(conf.RTSPAuthMethods, RTSPAuthMethod(auth.MethodDigestMD5)) {
-			if conf.AuthMethod != AuthMethodInternal {
-				return fmt.Errorf("when RTSP digest is enabled, the only supported auth method is 'internal'")
-			}
-			for _, user := range conf.AuthInternalUsersComputed {
-				if user.User.IsHashed() || user.Pass.IsHashed() {
-					return fmt.Errorf("when RTSP digest is enabled, hashed credentials cannot be used")
-				}
-			}
+		if digest && conf.AuthMethod != AuthMethodInternal {
+			return fmt.Errorf("when RTSP digest is enabled, the only supported auth method is 'internal'")
 		}
 	}
 
