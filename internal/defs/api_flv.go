@@ -7,7 +7,6 @@ import (
 )
 
 // APIFLVServer contains methods used by the API and Metrics server.
-// It is implemented by the WebRTC server, that serves HTTP-FLV too.
 type APIFLVServer interface {
 	APIFLVConnsList() (*APIFLVConnList, error)
 	APIFLVConnsGet(uuid.UUID) (*APIFLVConn, error)

@@ -33,6 +33,7 @@ import (
 	"github.com/bluenviron/mediamtx/internal/pprof"
 	"github.com/bluenviron/mediamtx/internal/recordcleaner"
 	"github.com/bluenviron/mediamtx/internal/rlimit"
+	"github.com/bluenviron/mediamtx/internal/servers/flv"
 	"github.com/bluenviron/mediamtx/internal/servers/hls"
 	"github.com/bluenviron/mediamtx/internal/servers/moq"
 	"github.com/bluenviron/mediamtx/internal/servers/rtmp"
@@ -221,6 +222,7 @@ type Core struct {
 	rtmpServer      *rtmp.Server
 	rtmpsServer     *rtmp.Server
 	hlsServer       *hls.Server
+	flvServer       *flv.Server
 	webRTCServer    *webrtc.Server
 	srtServer       *srt.Server
 	moqServer       *moq.Server
@@ -932,6 +934,22 @@ func (p *Core) createResources(initial bool) error {
 		p.hlsServer = i
 	}
 
+	// HTTP-FLV has no listener, it is served by the WebRTC HTTP server
+	if p.conf.WebRTC &&
+		p.flvServer == nil {
+		i := &flv.Server{
+			WriteTimeout: p.conf.WriteTimeout,
+			Metrics:      p.metrics,
+			PathManager:  p.pathManager,
+			Parent:       p,
+		}
+		err = i.Initialize()
+		if err != nil {
+			return err
+		}
+		p.flvServer = i
+	}
+
 	if p.conf.WebRTC &&
 		p.webRTCServer == nil {
 		i := &webrtc.Server{
@@ -961,6 +979,7 @@ func (p *Core) createResources(initial bool) error {
 			ExternalCmdPool:              p.externalCmdPool,
 			Metrics:                      p.metrics,
 			PathManager:                  p.pathManager,
+			FLVServer:                    p.flvServer,
 			Parent:                       p,
 		}
 		err = i.Initialize()
@@ -1045,6 +1064,7 @@ func (p *Core) createResources(initial bool) error {
 			RTMPSServer:    p.rtmpsServer,
 			HLSServer:      p.hlsServer,
 			WebRTCServer:   p.webRTCServer,
+			FLVServer:      p.flvServer,
 			SRTServer:      p.srtServer,
 			MoQServer:      p.moqServer,
 			Parent:         p,
@@ -1401,6 +1421,12 @@ func (p *Core) closeResources(newConf *conf.Conf) error {
 	if closeWebRTCServer && p.webRTCServer != nil {
 		p.webRTCServer.Close()
 		p.webRTCServer = nil
+	}
+
+	// the FLV server is tied to the WebRTC server
+	if closeWebRTCServer && p.flvServer != nil {
+		p.flvServer.Close()
+		p.flvServer = nil
 	}
 
 	if closeHLSServer && p.hlsServer != nil {

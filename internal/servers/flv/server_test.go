@@ -1,11 +1,14 @@
-package webrtc
+package flv
 
 import (
 	"io"
 	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
@@ -14,11 +17,32 @@ import (
 	"github.com/bluenviron/mediamtx/internal/auth"
 	"github.com/bluenviron/mediamtx/internal/conf"
 	"github.com/bluenviron/mediamtx/internal/defs"
+	"github.com/bluenviron/mediamtx/internal/externalcmd"
 	"github.com/bluenviron/mediamtx/internal/stream"
 	"github.com/bluenviron/mediamtx/internal/test"
 )
 
-func TestFLVConnsAPI(t *testing.T) {
+type dummyPath struct{}
+
+func (p *dummyPath) Name() string {
+	return "teststream"
+}
+
+func (p *dummyPath) SafeConf() *conf.Path {
+	return &conf.Path{}
+}
+
+func (p *dummyPath) ExternalCmdEnv() externalcmd.Environment {
+	return externalcmd.Environment{}
+}
+
+func (p *dummyPath) RemovePublisher(_ defs.PathRemovePublisherReq) {
+}
+
+func (p *dummyPath) RemoveReader(_ defs.PathRemoveReaderReq) {
+}
+
+func TestServerAPI(t *testing.T) {
 	strm := &stream.Stream{
 		OrigDesc:          &description.Session{Medias: []*description.Media{test.MediaH264}},
 		WriteQueueSize:    512,
@@ -48,24 +72,22 @@ func TestFLVConnsAPI(t *testing.T) {
 	}
 
 	s := &Server{
-		Address:               "127.0.0.1:8886",
-		ReadTimeout:           conf.Duration(10 * time.Second),
-		WriteTimeout:          conf.Duration(10 * time.Second),
-		LocalUDPAddress:       "127.0.0.1:8887",
-		LocalTCPAddress:       "127.0.0.1:8887",
-		IPsFromInterfaces:     true,
-		IPsFromInterfacesList: []string{},
-		AdditionalHosts:       []string{},
-		ICEServers:            []conf.WebRTCICEServer{},
-		STUNGatherTimeout:     conf.Duration(5 * time.Second),
-		HandshakeTimeout:      conf.Duration(10 * time.Second),
-		TrackGatherTimeout:    conf.Duration(2 * time.Second),
-		PathManager:           pathManager,
-		Parent:                test.NilLogger,
+		WriteTimeout: conf.Duration(10 * time.Second),
+		PathManager:  pathManager,
+		Parent:       test.NilLogger,
 	}
 	err = s.Initialize()
 	require.NoError(t, err)
 	defer s.Close()
+
+	// requests are routed by the WebRTC HTTP server
+	gin.SetMode(gin.ReleaseMode)
+	router := gin.New()
+	router.Use(func(ctx *gin.Context) {
+		s.Handle(ctx, strings.TrimSuffix(ctx.Request.URL.Path[1:], ".flv"))
+	})
+	hs := httptest.NewServer(router)
+	defer hs.Close()
 
 	var _ defs.APIFLVServer = s
 
@@ -79,7 +101,7 @@ func TestFLVConnsAPI(t *testing.T) {
 
 	before := time.Now()
 
-	req, err := http.NewRequest(http.MethodGet, "http://myuser:mypass@localhost:8886/teststream.flv?param=value", nil)
+	req, err := http.NewRequest(http.MethodGet, "http://myuser:mypass@"+strings.TrimPrefix(hs.URL, "http://")+"/teststream.flv?param=value", nil)
 	require.NoError(t, err)
 	req.Header.Set("User-Agent", "testagent")
 
@@ -115,8 +137,8 @@ func TestFLVConnsAPI(t *testing.T) {
 	require.Equal(t, item.ID, got.ID)
 
 	_, err = s.APIFLVConnsGet(uuid.New())
-	require.ErrorIs(t, err, ErrFLVConnNotFound)
-	require.ErrorIs(t, s.APIFLVConnsKick(uuid.New()), ErrFLVConnNotFound)
+	require.ErrorIs(t, err, ErrConnNotFound)
+	require.ErrorIs(t, s.APIFLVConnsKick(uuid.New()), ErrConnNotFound)
 
 	// a kicked connection is closed by the server and leaves the list
 	require.NoError(t, s.APIFLVConnsKick(item.ID))

@@ -7,21 +7,11 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 
-	"github.com/bluenviron/mediamtx/internal/defs"
-	"github.com/bluenviron/mediamtx/internal/servers/webrtc"
+	"github.com/bluenviron/mediamtx/internal/servers/flv"
 )
 
-// flvServer returns the HTTP-FLV side of the WebRTC server, if any.
-func (a *API) flvServer() defs.APIFLVServer {
-	if interfaceIsEmpty(a.WebRTCServer) {
-		return nil
-	}
-	s, _ := a.WebRTCServer.(defs.APIFLVServer)
-	return s
-}
-
 func (a *API) onFLVConnsList(ctx *gin.Context) {
-	data, err := a.flvServer().APIFLVConnsList()
+	data, err := a.FLVServer.APIFLVConnsList()
 	if err != nil {
 		a.writeError(ctx, http.StatusInternalServerError, err)
 		return
@@ -45,9 +35,9 @@ func (a *API) onFLVConnsGet(ctx *gin.Context) {
 		return
 	}
 
-	data, err := a.flvServer().APIFLVConnsGet(id)
+	data, err := a.FLVServer.APIFLVConnsGet(id)
 	if err != nil {
-		if errors.Is(err, webrtc.ErrFLVConnNotFound) {
+		if errors.Is(err, flv.ErrConnNotFound) {
 			a.writeError(ctx, http.StatusNotFound, err)
 		} else {
 			a.writeError(ctx, http.StatusInternalServerError, err)
@@ -65,9 +55,9 @@ func (a *API) onFLVConnsKick(ctx *gin.Context) {
 		return
 	}
 
-	err = a.flvServer().APIFLVConnsKick(id)
+	err = a.FLVServer.APIFLVConnsKick(id)
 	if err != nil {
-		if errors.Is(err, webrtc.ErrFLVConnNotFound) {
+		if errors.Is(err, flv.ErrConnNotFound) {
 			a.writeError(ctx, http.StatusNotFound, err)
 		} else {
 			a.writeError(ctx, http.StatusInternalServerError, err)

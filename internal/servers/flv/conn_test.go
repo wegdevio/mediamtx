@@ -1,4 +1,4 @@
-package webrtc
+package flv
 
 import (
 	"bytes"
@@ -13,7 +13,7 @@ import (
 	"github.com/bluenviron/mediamtx/internal/conf"
 )
 
-func TestFLVPickVariant(t *testing.T) {
+func TestPickVariant(t *testing.T) {
 	pc := &conf.Path{
 		Regexp: regexp.MustCompile(`^live/(.+)$`),
 		ABRVariants: []conf.ABRVariant{
@@ -23,31 +23,31 @@ func TestFLVPickVariant(t *testing.T) {
 		},
 	}
 
-	p, c, err := flvPickVariant(pc, "live/s", "")
+	p, c, err := pickVariant(pc, "live/s", "")
 	require.NoError(t, err)
 	require.Equal(t, "hbn/s_1080", p)
 	require.Equal(t, "h264", c)
 
-	p, _, err = flvPickVariant(pc, "live/s", "start=low")
+	p, _, err = pickVariant(pc, "live/s", "start=low")
 	require.NoError(t, err)
 	require.Equal(t, "hbn/s_720", p)
 
-	p, _, err = flvPickVariant(pc, "live/s", "start=720p")
+	p, _, err = pickVariant(pc, "live/s", "start=720p")
 	require.NoError(t, err)
 	require.Equal(t, "hbn/s_720", p)
 
-	p, c, err = flvPickVariant(pc, "live/s", "codec=av1")
+	p, c, err = pickVariant(pc, "live/s", "codec=av1")
 	require.NoError(t, err)
 	require.Equal(t, "hbn/s_av1", p)
 	require.Equal(t, "av1", c)
 
-	_, _, err = flvPickVariant(pc, "live/s", "codec=vp9")
+	_, _, err = pickVariant(pc, "live/s", "codec=vp9")
 	require.Error(t, err)
 }
 
-func TestFLVConn(t *testing.T) {
+func TestConn(t *testing.T) {
 	w := httptest.NewRecorder()
-	c := &flvConn{w: w, ctx: context.Background()}
+	c := &conn{w: w, ctx: context.Background()}
 	require.NoError(t, c.initialize())
 
 	require.NoError(t, c.Write(&message.DataAMF0{

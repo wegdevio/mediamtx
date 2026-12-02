@@ -125,6 +125,7 @@ type Metrics struct {
 	rtmpsServer  defs.APIRTMPServer
 	srtServer    defs.APISRTServer
 	webRTCServer defs.APIWebRTCServer
+	flvServer    defs.APIFLVServer
 	moqServer    defs.APIMoQServer
 }
 
@@ -243,6 +244,7 @@ func (m *Metrics) onMetrics(ctx *gin.Context) {
 	rtmpsServer := m.rtmpsServer
 	srtServer := m.srtServer
 	webRTCServer := m.webRTCServer
+	flvServer := m.flvServer
 	moqServer := m.moqServer
 	m.mutex.RUnlock()
 
@@ -1106,13 +1108,7 @@ func (m *Metrics) onMetrics(ctx *gin.Context) {
 		}
 	}
 
-	// HTTP-FLV is served by the WebRTC server
-	var flvServer defs.APIFLVServer
-	if !interfaceIsEmpty(webRTCServer) {
-		flvServer, _ = webRTCServer.(defs.APIFLVServer)
-	}
-
-	if flvServer != nil &&
+	if !interfaceIsEmpty(flvServer) &&
 		(typ == "" || typ == metricsTypeFLVConns) &&
 		(!anyFilterActive || flvConnFilter != "") {
 		data, err := flvServer.APIFLVConnsList()
@@ -1236,6 +1232,13 @@ func (m *Metrics) SetWebRTCServer(s defs.APIWebRTCServer) {
 	m.mutex.Lock()
 	defer m.mutex.Unlock()
 	m.webRTCServer = s
+}
+
+// SetFLVServer is called by core.
+func (m *Metrics) SetFLVServer(s defs.APIFLVServer) {
+	m.mutex.Lock()
+	defer m.mutex.Unlock()
+	m.flvServer = s
 }
 
 // SetMoQServer is called by core.

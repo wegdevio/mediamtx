@@ -12,26 +12,13 @@ import (
 	"github.com/bluenviron/mediamtx/internal/api"
 	"github.com/bluenviron/mediamtx/internal/conf"
 	"github.com/bluenviron/mediamtx/internal/defs"
-	"github.com/bluenviron/mediamtx/internal/servers/webrtc"
+	"github.com/bluenviron/mediamtx/internal/servers/flv"
 	"github.com/bluenviron/mediamtx/internal/test"
 )
 
-// testFLVServer is a WebRTC server that serves HTTP-FLV too.
 type testFLVServer struct {
 	conns  map[uuid.UUID]*defs.APIFLVConn
 	kicked []uuid.UUID
-}
-
-func (*testFLVServer) APISessionsList() (*defs.APIWebRTCSessionList, error) {
-	return &defs.APIWebRTCSessionList{}, nil
-}
-
-func (*testFLVServer) APISessionsGet(uuid.UUID) (*defs.APIWebRTCSession, error) {
-	return nil, webrtc.ErrSessionNotFound
-}
-
-func (*testFLVServer) APISessionsKick(uuid.UUID) error {
-	return webrtc.ErrSessionNotFound
 }
 
 func (s *testFLVServer) APIFLVConnsList() (*defs.APIFLVConnList, error) {
@@ -45,7 +32,7 @@ func (s *testFLVServer) APIFLVConnsList() (*defs.APIFLVConnList, error) {
 func (s *testFLVServer) APIFLVConnsGet(id uuid.UUID) (*defs.APIFLVConn, error) {
 	c, ok := s.conns[id]
 	if !ok {
-		return nil, webrtc.ErrFLVConnNotFound
+		return nil, flv.ErrConnNotFound
 	}
 	return c, nil
 }
@@ -53,7 +40,7 @@ func (s *testFLVServer) APIFLVConnsGet(id uuid.UUID) (*defs.APIFLVConn, error) {
 func (s *testFLVServer) APIFLVConnsKick(id uuid.UUID) error {
 	_, ok := s.conns[id]
 	if !ok {
-		return webrtc.ErrFLVConnNotFound
+		return flv.ErrConnNotFound
 	}
 	s.kicked = append(s.kicked, id)
 	return nil
@@ -90,7 +77,7 @@ func TestFLVConns(t *testing.T) {
 		ReadTimeout:  conf.Duration(10 * time.Second),
 		WriteTimeout: conf.Duration(10 * time.Second),
 		AuthManager:  test.NilAuthManager,
-		WebRTCServer: flvServer,
+		FLVServer:    flvServer,
 		Parent:       &testParent{},
 	}
 	err := a.Initialize()

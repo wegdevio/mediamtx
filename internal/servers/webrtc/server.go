@@ -19,6 +19,7 @@ import (
 
 	"github.com/bluenviron/gortsplib/v5/pkg/readbuffer"
 	"github.com/bluenviron/gortsplib/v5/pkg/writebuffer"
+	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"github.com/pion/ice/v4"
 	"github.com/pion/logging"
@@ -41,9 +42,6 @@ const (
 
 // ErrSessionNotFound is returned when a session is not found.
 var ErrSessionNotFound = errors.New("session not found")
-
-// ErrFLVConnNotFound is returned when a HTTP-FLV connection is not found.
-var ErrFLVConnNotFound = errors.New("connection not found")
 
 func interfaceIsEmpty(i any) bool {
 	return reflect.ValueOf(i).Kind() != reflect.Pointer || reflect.ValueOf(i).IsNil()
@@ -191,6 +189,10 @@ type serverPathManager interface {
 	AddReader(req defs.PathAddReaderReq) (*defs.PathAddReaderRes, error)
 }
 
+type serverFLVServer interface {
+	Handle(ctx *gin.Context, pathName string)
+}
+
 type serverParent interface {
 	logger.Writer
 	OnFatalError(context.Context, error)
@@ -224,6 +226,7 @@ type Server struct {
 	ExternalCmdPool              *externalcmd.Pool
 	Metrics                      serverMetrics
 	PathManager                  serverPathManager
+	FLVServer                    serverFLVServer
 	Parent                       serverParent
 
 	ctx              context.Context
@@ -236,9 +239,6 @@ type Server struct {
 	iceTCPMux        *webrtc.TCPMuxWrapper
 	sessions         map[*session]struct{}
 	sessionsBySecret map[uuid.UUID]*session
-
-	flvMutex sync.RWMutex
-	flvConns map[uuid.UUID]*flvReader
 
 	// in
 	chListenError          chan error
@@ -285,6 +285,7 @@ func (s *Server) Initialize() error {
 		readTimeout:    s.ReadTimeout,
 		writeTimeout:   s.WriteTimeout,
 		pathManager:    s.PathManager,
+		flvServer:      s.FLVServer,
 		parent:         s,
 	}
 	err := s.httpServer.initialize()

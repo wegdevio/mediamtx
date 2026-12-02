@@ -14,9 +14,7 @@ import (
 	"github.com/bluenviron/mediamtx/internal/test"
 )
 
-// dummyFLVServer is a WebRTC server that serves HTTP-FLV too.
 type dummyFLVServer struct {
-	emptyWebRTCServer
 	conns []defs.APIFLVConn
 }
 
@@ -59,7 +57,7 @@ func TestFLVConns(t *testing.T) {
 
 	for _, ca := range []struct {
 		name   string
-		server defs.APIWebRTCServer
+		server defs.APIFLVServer
 		query  string
 		out    string
 	}{
@@ -101,9 +99,8 @@ func TestFLVConns(t *testing.T) {
 				"\n",
 		},
 		{
-			// a WebRTC server without HTTP-FLV
-			"unsupported",
-			&emptyWebRTCServer{},
+			"disabled",
+			nil,
 			"?type=flv_conns",
 			"",
 		},
@@ -122,7 +119,9 @@ func TestFLVConns(t *testing.T) {
 			defer m.Close()
 
 			m.SetPathManager(&dummyPathManager{})
-			m.SetWebRTCServer(ca.server)
+			if ca.server != nil {
+				m.SetFLVServer(ca.server)
+			}
 
 			tr := &http.Transport{}
 			defer tr.CloseIdleConnections()

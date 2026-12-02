@@ -1,6 +1,7 @@
-package webrtc
-
-// HTTP-FLV fallback, for clients without WebRTC: GET /<path>.flv
+// Package flv contains a HTTP-FLV server.
+//
+// It is a fallback for clients without WebRTC: GET /<path>.flv
+// The server has no listener, requests are routed by the WebRTC HTTP server.
 //
 // A normal path is served as is. An ABR path is served from one of its
 // variants (no layer switching): H264 by default, highest bitrate first;
@@ -9,6 +10,7 @@ package webrtc
 //
 // Muxing reuses the RTMP muxer: RTMP message bodies of audio, video and
 // script data are FLV tag bodies.
+package flv
 
 import (
 	"bytes"
@@ -18,8 +20,10 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"reflect"
 	"slices"
 	"sort"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -41,9 +45,72 @@ import (
 	"github.com/bluenviron/mediamtx/internal/stream"
 )
 
-// flvConn implements gortmplib.Conn. Messages are marshaled into RTMP chunks
+// ErrConnNotFound is returned when a connection is not found.
+var ErrConnNotFound = errors.New("connection not found")
+
+func interfaceIsEmpty(i any) bool {
+	return reflect.ValueOf(i).Kind() != reflect.Pointer || reflect.ValueOf(i).IsNil()
+}
+
+func writeError(ctx *gin.Context, status int, err error) {
+	ctx.AbortWithStatusJSON(status, &defs.APIError{
+		Status: defs.APIErrorStatusError,
+		Error:  err.Error(),
+	})
+}
+
+type serverMetrics interface {
+	SetFLVServer(defs.APIFLVServer)
+}
+
+type serverPathManager interface {
+	FindPathConf(req defs.PathFindPathConfReq) (*defs.PathFindPathConfRes, error)
+	AddReader(req defs.PathAddReaderReq) (*defs.PathAddReaderRes, error)
+}
+
+// Server is a HTTP-FLV server.
+type Server struct {
+	WriteTimeout conf.Duration
+	Metrics      serverMetrics
+	PathManager  serverPathManager
+	Parent       logger.Writer
+
+	mutex sync.RWMutex
+	conns map[uuid.UUID]*reader
+}
+
+// Initialize initializes the server.
+func (s *Server) Initialize() error {
+	s.conns = make(map[uuid.UUID]*reader)
+
+	if !interfaceIsEmpty(s.Metrics) {
+		s.Metrics.SetFLVServer(s)
+	}
+
+	return nil
+}
+
+// Close closes the server and its connections.
+func (s *Server) Close() {
+	if !interfaceIsEmpty(s.Metrics) {
+		s.Metrics.SetFLVServer(nil)
+	}
+
+	s.mutex.RLock()
+	defer s.mutex.RUnlock()
+	for _, r := range s.conns {
+		r.Close()
+	}
+}
+
+// Log implements logger.Writer.
+func (s *Server) Log(level logger.Level, format string, args ...any) {
+	s.Parent.Log(level, "[FLV] "+format, args...)
+}
+
+// conn implements gortmplib.Conn. Messages are marshaled into RTMP chunks
 // and read back as raw messages, whose bodies are written as FLV tags.
-type flvConn struct {
+type conn struct {
 	w   http.ResponseWriter
 	ctx context.Context
 
@@ -59,7 +126,7 @@ type flvConn struct {
 	held    []byte
 }
 
-func (c *flvConn) initialize() error {
+func (c *conn) initialize() error {
 	c.mw = &message.Writer{BW: &c.buf, BCW: bytecounter.NewWriter(&c.buf)}
 	c.mw.Initialize()
 	c.rr = &rawmessage.Reader{BR: &c.buf, BCR: bytecounter.NewReader(&c.buf)}
@@ -85,7 +152,7 @@ func (c *flvConn) initialize() error {
 // start writes the FLV header and what was written before it.
 // The header must only announce tracks that are sent: a player waits for
 // the first frame of each announced track before it shows anything.
-func (c *flvConn) start(audio bool, video bool) error {
+func (c *conn) start(audio bool, video bool) error {
 	var flags byte
 	if audio {
 		flags |= 0x04
@@ -110,7 +177,7 @@ func (c *flvConn) start(audio bool, video bool) error {
 	return c.writeRaw(held)
 }
 
-func (c *flvConn) writeRaw(b []byte) error {
+func (c *conn) writeRaw(b []byte) error {
 	if !c.started {
 		c.held = append(c.held, b...)
 		return nil
@@ -122,23 +189,23 @@ func (c *flvConn) writeRaw(b []byte) error {
 }
 
 // BytesReceived implements gortmplib.Conn.
-func (c *flvConn) BytesReceived() uint64 {
+func (c *conn) BytesReceived() uint64 {
 	return 0
 }
 
 // BytesSent implements gortmplib.Conn.
-func (c *flvConn) BytesSent() uint64 {
+func (c *conn) BytesSent() uint64 {
 	return c.sent.Load()
 }
 
 // Read implements gortmplib.Conn. Nothing is received from a HTTP client.
-func (c *flvConn) Read() (message.Message, error) {
+func (c *conn) Read() (message.Message, error) {
 	<-c.ctx.Done()
 	return nil, fmt.Errorf("terminated")
 }
 
 // Write implements gortmplib.Conn.
-func (c *flvConn) Write(msg message.Message) error {
+func (c *conn) Write(msg message.Message) error {
 	// FLV files carry onMetaData without the RTMP '@setDataFrame' wrapper
 	if d, ok := msg.(*message.DataAMF0); ok && len(d.Payload) != 0 && d.Payload[0] == "@setDataFrame" {
 		d2 := *d
@@ -197,19 +264,19 @@ func (c *flvConn) Write(msg message.Message) error {
 	return nil
 }
 
-// flvNetConn satisfies the net.Conn that rtmp.FromStream uses for write deadlines.
+// netConn satisfies the net.Conn that rtmp.FromStream uses for write deadlines.
 // Deadlines are already applied by the HTTP server before every write.
-type flvNetConn struct {
+type netConn struct {
 	net.Conn
 }
 
-func (flvNetConn) SetWriteDeadline(time.Time) error {
+func (netConn) SetWriteDeadline(time.Time) error {
 	return nil
 }
 
-// flvReader is the defs.Reader of a HTTP-FLV request.
-type flvReader struct {
-	s         *httpServer
+// reader is the defs.Reader of a HTTP-FLV request.
+type reader struct {
+	s         *Server
 	uuid      uuid.UUID
 	created   time.Time
 	remote    string
@@ -222,17 +289,17 @@ type flvReader struct {
 	sourcePath string
 	user       string
 	expiresAt  *time.Time
-	conn       *flvConn
+	conn       *conn
 	reader     *stream.Reader
 }
 
 // Log implements logger.Writer.
-func (r *flvReader) Log(level logger.Level, format string, args ...any) {
-	r.s.Log(level, "[flv %s] "+format, append([]any{r.remote}, args...)...)
+func (r *reader) Log(level logger.Level, format string, args ...any) {
+	r.s.Log(level, "[conn %s] "+format, append([]any{r.remote}, args...)...)
 }
 
 // Close implements defs.Reader.
-func (r *flvReader) Close() {
+func (r *reader) Close() {
 	select {
 	case <-r.closed:
 	default:
@@ -241,14 +308,14 @@ func (r *flvReader) Close() {
 }
 
 // APIReaderDescribe implements defs.Reader.
-func (r *flvReader) APIReaderDescribe() *defs.APIPathReader {
+func (r *reader) APIReaderDescribe() *defs.APIPathReader {
 	return &defs.APIPathReader{
 		Type: defs.APIPathReaderTypeFLVConn,
 		ID:   r.uuid.String(),
 	}
 }
 
-func (r *flvReader) apiItem() defs.APIFLVConn {
+func (r *reader) apiItem() defs.APIFLVConn {
 	return defs.APIFLVConn{
 		ID:                      r.uuid,
 		Created:                 r.created,
@@ -264,30 +331,27 @@ func (r *flvReader) apiItem() defs.APIFLVConn {
 	}
 }
 
-func (s *Server) addFLVConn(r *flvReader) {
-	s.flvMutex.Lock()
-	defer s.flvMutex.Unlock()
-	if s.flvConns == nil {
-		s.flvConns = make(map[uuid.UUID]*flvReader)
-	}
-	s.flvConns[r.uuid] = r
+func (s *Server) addConn(r *reader) {
+	s.mutex.Lock()
+	defer s.mutex.Unlock()
+	s.conns[r.uuid] = r
 }
 
-func (s *Server) removeFLVConn(r *flvReader) {
-	s.flvMutex.Lock()
-	defer s.flvMutex.Unlock()
-	delete(s.flvConns, r.uuid)
+func (s *Server) removeConn(r *reader) {
+	s.mutex.Lock()
+	defer s.mutex.Unlock()
+	delete(s.conns, r.uuid)
 }
 
 // APIFLVConnsList implements defs.APIFLVServer.
 func (s *Server) APIFLVConnsList() (*defs.APIFLVConnList, error) {
-	s.flvMutex.RLock()
-	defer s.flvMutex.RUnlock()
+	s.mutex.RLock()
+	defer s.mutex.RUnlock()
 
 	data := &defs.APIFLVConnList{
-		Items: make([]defs.APIFLVConn, 0, len(s.flvConns)),
+		Items: make([]defs.APIFLVConn, 0, len(s.conns)),
 	}
-	for _, r := range s.flvConns {
+	for _, r := range s.conns {
 		data.Items = append(data.Items, r.apiItem())
 	}
 
@@ -303,12 +367,12 @@ func (s *Server) APIFLVConnsList() (*defs.APIFLVConnList, error) {
 
 // APIFLVConnsGet implements defs.APIFLVServer.
 func (s *Server) APIFLVConnsGet(id uuid.UUID) (*defs.APIFLVConn, error) {
-	s.flvMutex.RLock()
-	defer s.flvMutex.RUnlock()
+	s.mutex.RLock()
+	defer s.mutex.RUnlock()
 
-	r, ok := s.flvConns[id]
+	r, ok := s.conns[id]
 	if !ok {
-		return nil, ErrFLVConnNotFound
+		return nil, ErrConnNotFound
 	}
 
 	item := r.apiItem()
@@ -317,28 +381,29 @@ func (s *Server) APIFLVConnsGet(id uuid.UUID) (*defs.APIFLVConn, error) {
 
 // APIFLVConnsKick implements defs.APIFLVServer.
 func (s *Server) APIFLVConnsKick(id uuid.UUID) error {
-	s.flvMutex.RLock()
-	defer s.flvMutex.RUnlock()
+	s.mutex.RLock()
+	defer s.mutex.RUnlock()
 
-	r, ok := s.flvConns[id]
+	r, ok := s.conns[id]
 	if !ok {
-		return ErrFLVConnNotFound
+		return ErrConnNotFound
 	}
 
 	r.Close()
 	return nil
 }
 
-// flvPickVariant picks the variant of an ABR path served by HTTP-FLV.
-func flvPickVariant(pathConf *conf.Path, pathName string, query string) (string, string, error) {
+// pickVariant picks the variant of an ABR path served by HTTP-FLV.
+func pickVariant(pathConf *conf.Path, pathName string, query string) (string, string, error) {
 	return conf.PickABRVariant(pathConf, pathName, query)
 }
 
-func (s *httpServer) onFLV(ctx *gin.Context, pathName string) {
+// Handle serves a HTTP-FLV request for a path.
+func (s *Server) Handle(ctx *gin.Context, pathName string) {
 	creds := &auth.Credentials{}
 	creds.FromHTTP(ctx.Request)
 
-	fr := &flvReader{
+	fr := &reader{
 		s:         s,
 		uuid:      uuid.New(),
 		created:   time.Now(),
@@ -360,12 +425,12 @@ func (s *httpServer) onFLV(ctx *gin.Context, pathName string) {
 		EnableAskCredentials: true,
 	}
 
-	confRes, err := s.pathManager.FindPathConf(defs.PathFindPathConfReq{
+	confRes, err := s.PathManager.FindPathConf(defs.PathFindPathConfReq{
 		Author:        fr,
 		AccessRequest: accessReq,
 	})
 	if err != nil {
-		s.writeFLVError(ctx, err)
+		s.writeAccessError(ctx, err)
 		return
 	}
 
@@ -378,9 +443,9 @@ func (s *httpServer) onFLV(ctx *gin.Context, pathName string) {
 	var fourCcList amf0.StrictArray
 	if len(confRes.Conf.ABRVariants) != 0 {
 		var variant, codec string
-		variant, codec, err = flvPickVariant(confRes.Conf, pathName, ctx.Request.URL.RawQuery)
+		variant, codec, err = pickVariant(confRes.Conf, pathName, ctx.Request.URL.RawQuery)
 		if err != nil {
-			s.writeErrorNoLog(ctx, http.StatusNotAcceptable, err)
+			writeError(ctx, http.StatusNotAcceptable, err)
 			return
 		}
 		switch codec {
@@ -393,12 +458,12 @@ func (s *httpServer) onFLV(ctx *gin.Context, pathName string) {
 		accessReq.SkipAuth = true // authenticated on the ABR path
 	}
 
-	res, err := s.pathManager.AddReader(defs.PathAddReaderReq{
+	res, err := s.PathManager.AddReader(defs.PathAddReaderReq{
 		Author:        fr,
 		AccessRequest: accessReq,
 	})
 	if err != nil {
-		s.writeFLVError(ctx, err)
+		s.writeAccessError(ctx, err)
 		return
 	}
 	defer res.Path.RemoveReader(defs.PathRemoveReaderReq{Author: fr})
@@ -410,7 +475,7 @@ func (s *httpServer) onFLV(ctx *gin.Context, pathName string) {
 	ctx.Header("Cache-Control", "no-cache")
 	ctx.Writer.WriteHeader(http.StatusOK)
 
-	c := &flvConn{w: ctx.Writer, ctx: reqCtx}
+	c := &conn{w: ctx.Writer, ctx: reqCtx}
 	err = c.initialize()
 	if err != nil {
 		return
@@ -431,8 +496,8 @@ func (s *httpServer) onFLV(ctx *gin.Context, pathName string) {
 		res.Stream.OutDescCopy(),
 		r,
 		c,
-		flvNetConn{},
-		time.Duration(s.writeTimeout),
+		netConn{},
+		time.Duration(s.WriteTimeout),
 		fourCcList)
 	if err != nil {
 		fr.Log(logger.Warn, "%v", err)
@@ -470,8 +535,8 @@ func (s *httpServer) onFLV(ctx *gin.Context, pathName string) {
 	fr.sourcePath = res.Path.Name()
 	fr.conn = c
 	fr.reader = r
-	s.parent.addFLVConn(fr)
-	defer s.parent.removeFLVConn(fr)
+	s.addConn(fr)
+	defer s.removeConn(fr)
 
 	select {
 	case err = <-r.Error():
@@ -483,17 +548,17 @@ func (s *httpServer) onFLV(ctx *gin.Context, pathName string) {
 	}
 }
 
-func (s *httpServer) writeFLVError(ctx *gin.Context, err error) {
+func (s *Server) writeAccessError(ctx *gin.Context, err error) {
 	if terr, ok := errors.AsType[*auth.Error](err); ok {
 		if terr.AskCredentials {
 			ctx.Header("WWW-Authenticate", `Basic realm="mediamtx"`)
 		}
-		s.writeErrorNoLog(ctx, http.StatusUnauthorized, fmt.Errorf("authentication error"))
+		writeError(ctx, http.StatusUnauthorized, fmt.Errorf("authentication error"))
 		return
 	}
 	if _, ok := errors.AsType[*defs.PathNoStreamAvailableError](err); ok {
-		s.writeErrorNoLog(ctx, http.StatusNotFound, err)
+		writeError(ctx, http.StatusNotFound, err)
 		return
 	}
-	s.writeErrorNoLog(ctx, http.StatusBadRequest, err)
+	writeError(ctx, http.StatusBadRequest, err)
 }

@@ -90,6 +90,7 @@ type httpServer struct {
 	readTimeout    conf.Duration
 	writeTimeout   conf.Duration
 	pathManager    serverPathManager
+	flvServer      serverFLVServer
 	parent         *Server
 
 	inner *httpp.Server
@@ -484,8 +485,9 @@ func (s *httpServer) onRequest(ctx *gin.Context) {
 				ctx.Writer.WriteHeader(http.StatusOK)
 				ctx.Writer.Write(abrIndex)
 
-			case len(ctx.Request.URL.Path) > len("/.flv") && strings.HasSuffix(ctx.Request.URL.Path, ".flv"):
-				s.onFLV(ctx, ctx.Request.URL.Path[1:len(ctx.Request.URL.Path)-len(".flv")])
+			case !interfaceIsEmpty(s.flvServer) &&
+				len(ctx.Request.URL.Path) > len("/.flv") && strings.HasSuffix(ctx.Request.URL.Path, ".flv"):
+				s.flvServer.Handle(ctx, ctx.Request.URL.Path[1:len(ctx.Request.URL.Path)-len(".flv")])
 
 			case len(ctx.Request.URL.Path) > len("/publish") && strings.HasSuffix(ctx.Request.URL.Path, "/publish"):
 				s.onPage(ctx, ctx.Request.URL.Path[1:len(ctx.Request.URL.Path)-len("/publish")], true)
