@@ -124,6 +124,7 @@ components:
         - internal
         - http
         - jwt
+        - sign
 
     Encryption:
       type: string
@@ -397,6 +398,15 @@ components:
         authJWTJWKS:
           type: string
         authJWTJWKSFingerprint:
+          type: string
+        authSignExclude:
+          type: array
+          items:
+            $ref: "#/components/schemas/AuthInternalUserPermission"
+        authSignExpiry:
+          type: integer
+          format: int64
+        authSignKey:
           type: string
         authMethod:
           $ref: "#/components/schemas/AuthMethod"

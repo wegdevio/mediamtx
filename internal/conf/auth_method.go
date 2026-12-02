@@ -14,6 +14,7 @@ const (
 	AuthMethodInternal AuthMethod = "internal"
 	AuthMethodHTTP     AuthMethod = "http"
 	AuthMethodJWT      AuthMethod = "jwt"
+	AuthMethodSign     AuthMethod = "sign"
 )
 
 // UnmarshalJSON implements json.Unmarshaler.
@@ -24,7 +25,7 @@ func (d *AuthMethod) UnmarshalJSON(b []byte) error {
 	}
 
 	switch *d {
-	case AuthMethodInternal, AuthMethodHTTP, AuthMethodJWT:
+	case AuthMethodInternal, AuthMethodHTTP, AuthMethodJWT, AuthMethodSign:
 
 	default:
 		return fmt.Errorf("invalid authMethod: '%s'", *d)

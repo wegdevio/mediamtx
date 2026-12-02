@@ -641,6 +641,9 @@ func (p *Core) createResources(initial bool) error {
 			JWTInHTTPQuery:      p.conf.AuthJWTInHTTPQuery,
 			JWTIssuer:           p.conf.AuthJWTIssuer,
 			JWTAudience:         p.conf.AuthJWTAudience,
+			SignKey:             p.conf.AuthSignKey,
+			SignExpiry:          p.conf.AuthSignExpiry,
+			SignExclude:         p.conf.AuthSignExclude,
 			ReadTimeout:         time.Duration(p.conf.ReadTimeout),
 			Parent:              p,
 		}
@@ -1098,6 +1101,9 @@ func (p *Core) closeResources(newConf *conf.Conf) error {
 		!reflect.DeepEqual(newConf.AuthJWTInHTTPQuery, p.conf.AuthJWTInHTTPQuery) ||
 		newConf.AuthJWTIssuer != p.conf.AuthJWTIssuer ||
 		newConf.AuthJWTAudience != p.conf.AuthJWTAudience ||
+		newConf.AuthSignKey != p.conf.AuthSignKey ||
+		newConf.AuthSignExpiry != p.conf.AuthSignExpiry ||
+		!reflect.DeepEqual(newConf.AuthSignExclude, p.conf.AuthSignExclude) ||
 		newConf.ReadTimeout != p.conf.ReadTimeout
 	if !closeAuthManager {
 		if !reflect.DeepEqual(newConf.AuthInternalUsers, p.conf.AuthInternalUsers) {

@@ -305,6 +305,9 @@ type Conf struct {
 	AuthJWTInHTTPQuery        *bool                        `json:"authJWTInHTTPQuery,omitempty" deprecated:"true"`
 	AuthJWTIssuer             string                       `json:"authJWTIssuer"`
 	AuthJWTAudience           string                       `json:"authJWTAudience"`
+	AuthSignKey               string                       `json:"authSignKey"`
+	AuthSignExpiry            int                          `json:"authSignExpiry"`
+	AuthSignExclude           []AuthInternalUserPermission `json:"authSignExclude"`
 
 	// Control API
 	API               bool       `json:"api"`
@@ -1107,7 +1110,20 @@ func (conf *Conf) validate(l logger.Writer) error {
 		return fmt.Errorf("'authJWTJWKS' %w", err)
 	}
 
+	if err := checkNotRedacted(conf.AuthSignKey); err != nil {
+		return fmt.Errorf("'authSignKey' %w", err)
+	}
+
+	if conf.AuthSignExpiry < 0 {
+		return fmt.Errorf("'authSignExpiry' must be greater than or equal to zero")
+	}
+
 	switch conf.AuthMethod {
+	case AuthMethodSign:
+		if conf.AuthSignKey == "" {
+			return fmt.Errorf("'authSignKey' is empty")
+		}
+
 	case AuthMethodHTTP:
 		if conf.AuthHTTPAddress == "" {
 			return fmt.Errorf("'authHTTPAddress' is empty")

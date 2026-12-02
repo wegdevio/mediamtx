@@ -144,6 +144,28 @@ authJWTIssuer:
 # Expected audience (aud) claim in the JWT. Leave empty to skip validation.
 authJWTAudience:
 
+# Signed URL authentication (authMethod: sign).
+# CDN-style scheme, compatible with Tencent Cloud CSS play URLs.
+# Clients append "txSecret" and "txTime" to the query string of the URL:
+#   ?txSecret=<hex>&txTime=<hex>
+#   txTime   = UNIX timestamp in seconds, in hexadecimal. The URL is valid
+#              until txTime + authSignExpiry.
+#   txSecret = hex(MD5(authSignKey + streamName + txTime))
+# where streamName is the whole path name prefixed with a slash (for path
+# "app/stream" it's "/app/stream"), without protocol suffixes like /whep or .flv.
+# Only reading and playback can be authenticated in this way; publishing is
+# rejected unless excluded below.
+# The signature is checked when a session starts; "txTime" doesn't close
+# sessions that are already running.
+authSignKey:
+# Validity of a signed URL, in seconds, counted from txTime.
+# With 0, txTime is the expiration time itself. With a value greater than zero,
+# signers can put the current time in txTime and URLs are valid for this long.
+authSignExpiry: 0
+# Actions to exclude from signed URL authentication.
+# Format is the same as the one of user permissions.
+authSignExclude: []
+
 ###############################################
 # Global settings -> Control API
 

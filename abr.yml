@@ -7,6 +7,13 @@
 # MoQ:   https://127.0.0.1:8892/<app>/<name>          (web reader; WebTransport on UDP :8892)
 #        same ?codec= / ?start= as FLV: one fixed layer, no ABR switching
 logLevel: info
+# Signed URL auth for WHEP + FLV. Uncomment to enable:
+#   ?txSecret=md5(key + "/<app>/<name>" + txTime)&txTime=<expire unix sec, hex>   (Tencent CSS style)
+# authMethod: sign
+# authSignKey: change-me
+# authSignExpiry: 0   # seconds; URL valid until txTime + authSignExpiry
+# authSignExclude:
+#   - action: api
 api: yes
 apiAddress: 127.0.0.1:9998
 metrics: no
