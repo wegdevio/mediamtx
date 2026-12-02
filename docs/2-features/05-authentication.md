@@ -277,6 +277,46 @@ Here's a tutorial on how to setup the [Keycloak identity server](https://www.key
 
     The JWT is inside the `access_token` key.
 
+### Signed URLs
+
+Authentication can be performed by checking a signature appended to the URL, without contacting any external service. This is useful for HTTP-based readers that cannot send custom headers, like WHEP players and HTTP-FLV players. The scheme is the CDN-style one used by Tencent Cloud CSS, so existing URL signers can be reused:
+
+```yml
+authMethod: sign
+authSignKey: mysecretkey
+authSignExpiry: 0
+authSignExclude:
+  - action: api
+  - action: metrics
+  - action: pprof
+```
+
+Clients must append `txSecret` and `txTime` to the query string:
+
+```
+http://localhost:8889/app/stream/whep?txSecret=<hex>&txTime=<hex>
+http://localhost:8889/app/stream.flv?txSecret=<hex>&txTime=<hex>
+```
+
+Where:
+
+- `txTime` is a UNIX timestamp in seconds, in hexadecimal. The URL is rejected after `txTime + authSignExpiry`. With `authSignExpiry: 0`, `txTime` is the expiration time itself; with a value greater than zero, signers can put the current time in `txTime` and URLs are valid for `authSignExpiry` seconds.
+- `txSecret` is `hex(MD5(authSignKey + streamName + txTime))`.
+- `streamName` is the whole path name prefixed with a slash (`/app/stream` for path `app/stream`), without protocol-specific suffixes (`/whep`, `.flv`). When reading an ABR path, the signature must cover the ABR path, not the renditions.
+
+A signature can be generated with:
+
+```sh
+TXTIME=$(printf '%X' $(( $(date +%s) + 3600 )))
+TXSECRET=$(printf '%s%s%s' "mysecretkey" "/app/stream" "$TXTIME" | openssl dgst -md5 -r | cut -d' ' -f1)
+echo "http://localhost:8889/app/stream/whep?txSecret=$TXSECRET&txTime=$TXTIME"
+```
+
+Be aware that:
+
+- The signature doesn't cover the action, therefore it is accepted for reading and playback only. Publishing is rejected unless it is listed in `authSignExclude`.
+- The signature is checked when a session is created. Sessions that are already running are not closed when the URL expires.
+
 ## Provide username and password
 
 ### RTSP

@@ -37,6 +37,7 @@ const (
 	effAuthMethodInternal effectiveAuthMethod = effectiveAuthMethod(conf.AuthMethodInternal)
 	effAuthMethodHTTP     effectiveAuthMethod = effectiveAuthMethod(conf.AuthMethodHTTP)
 	effAuthMethodJWT      effectiveAuthMethod = effectiveAuthMethod(conf.AuthMethodJWT)
+	effAuthMethodSign     effectiveAuthMethod = effectiveAuthMethod(conf.AuthMethodSign)
 	effAuthMethodLegacy   effectiveAuthMethod = "legacy" // only used internally
 )
 
@@ -160,6 +161,9 @@ type Manager struct {
 	JWTInHTTPQuery      *bool
 	JWTIssuer           string
 	JWTAudience         string
+	SignKey             string
+	SignExpiry          int // seconds
+	SignExclude         []conf.AuthInternalUserPermission
 	ReadTimeout         time.Duration
 	Parent              logger.Writer
 
@@ -217,14 +221,18 @@ func (m *Manager) Authenticate(req *Request) (*Result, *Error) {
 	case effAuthMethodHTTP:
 		res, err = m.authenticateHTTP(req, token)
 
+	case effAuthMethodSign:
+		res, err = m.authenticateSign(req)
+
 	default:
 		res, err = m.authenticateJWT(req, token)
 	}
 
 	if err != nil {
 		return nil, &Error{
-			Wrapped:        err,
-			AskCredentials: req.EnableAskCredentials && req.Credentials.User == "" && req.Credentials.Pass == "" && token == "",
+			Wrapped: err,
+			AskCredentials: method != effAuthMethodSign &&
+				req.EnableAskCredentials && req.Credentials.User == "" && req.Credentials.Pass == "" && token == "",
 		}
 	}
 
