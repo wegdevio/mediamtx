@@ -135,20 +135,3 @@ jobs:
                 console.error(exc.toString());
               }
             }
-
-  dockerhub:
-    needs: binaries
-    runs-on: ubuntu-24.04
-
-    steps:
-      - uses: actions/checkout@v7
-
-      - uses: actions/download-artifact@v8
-        with:
-          name: binaries
-          path: binaries
-
-      - run: make dockerhub
-        env:
-          DOCKER_USER: ${{ secrets.DOCKER_USER }}
-          DOCKER_PASSWORD: ${{ secrets.DOCKER_PASSWORD }}
